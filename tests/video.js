@@ -67,7 +67,9 @@ async function run() {
       const res = await withSettings(over, () => analyzeAll(files, fps, over, labels));
       summaryRows = res.rows;
       const noise = boxNoise(trackRows, fps), f1 = x => x.toFixed(1);
-      log([...res.lines, "", `框的雜訊（行人、每秒 10 幀取樣；tests/sim.js 的 NOISE 照這個填）：追蹤中途漏抓 ${f1(noise.dropout * 100)}%`,
+      // 不是每幀都偵測時，中間幀本來就是推算的，算不出真的漏抓和抖動
+      const everyFrame = (over.DETECTION_INTERVAL ?? C.DETECTION_INTERVAL) === 1;
+      log(!everyFrame ? res.lines.join("\n") : [...res.lines, "", `框的雜訊（行人、每秒 10 幀取樣；tests/sim.js 的 NOISE 照這個填）：追蹤中途漏抓 ${f1(noise.dropout * 100)}%`,
         ...noise.bins.filter(b => b.n).map(b => `框高約 ${b.height.toFixed(0)} px（${b.n} 個樣本）：上左右邊 σ ${f1(b.side)} px、下緣 σ ${f1(b.bottom)} px`)].join("\n"));
     } else {
       const table = [], details = [];

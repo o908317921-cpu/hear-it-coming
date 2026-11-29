@@ -36,9 +36,15 @@ export function frameTimes(duration, fps) {
 export function ttcError(rows, tc, maxTtc = 3) {
   const live = rows.filter(r => !r.predicted && r.ttc !== "" && Number.isFinite(Number(r.ttc)));
   if (!live.length) return null;
-  const count = new Map();
-  for (const r of live) count.set(r.id, (count.get(r.id) || 0) + 1);
-  const id = [...count].sort((a, b) => b[1] - a[1])[0][0];
+  // 要量的是會撞上的那個人：多人影片裡出現最久的常常是路過的人（IMG_4648），所以挑框最大（走到最近）的那個；
+  // 沒有框的資料時（或一樣大）才看出現幾幀
+  const stat = new Map();
+  for (const r of live) {
+    const s = stat.get(r.id) ?? { n: 0, size: 0 };
+    s.n++; s.size = Math.max(s.size, Number(r.y2) - Number(r.y1) || 0);
+    stat.set(r.id, s);
+  }
+  const id = [...stat].sort((a, b) => b[1].size - a[1].size || b[1].n - a[1].n)[0][0];
   const errs = live.filter(r => r.id === id).map(r => [tc - r.t, Number(r.ttc)]).filter(([truth]) => truth > 0 && truth <= maxTtc)
     .map(([truth, est]) => Math.abs(est - truth));
   if (!errs.length) return { id, n: 0, mae: null };
@@ -75,7 +81,9 @@ const TIERS = ["注意", "危險", "停"];
 export function clipAlert(rows) {
   const ttc = rows.filter(r => r.kind === "speech" && /^(注意|危險|停)/.test(r.text));
   if (!ttc.length) return { alerted: false, firstT: null, dir: null, count: 0, tierT: {} };
-  const withDir = ttc.find(r => /左前方|正前方|右前方/.test(r.text));
+  // 先看「危險／停」講的方向：那才是快撞上的人；第一句「注意」常常是在講旁邊路過的人（IMG_4648）
+  const hasDir = r => /左前方|正前方|右前方/.test(r.text);
+  const withDir = ttc.find(r => /^(危險|停)/.test(r.text) && hasDir(r)) ?? ttc.find(hasDir);
   const dir = withDir ? DIRS[withDir.text.match(/左前方|正前方|右前方/)[0]] : null;
   // 三級警示各自第一次出現的時間（報告：各級的提前時間）
   const tierT = {};

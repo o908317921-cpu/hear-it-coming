@@ -324,6 +324,10 @@ test("settings.json：安全門檻超出範圍、外部模型網址、打開消�
   eq(warnings.length, 3);
   applyUserSettings({ MODEL_URL: "models/b.onnx" }, target);
   eq(target.MODEL_URL, "models/b.onnx");
+  // 門檻換算的基準焦距打錯（0）會讓所有門檻變成無限大、什麼都不追蹤：要略過
+  const t2 = { THRESHOLD_FOCAL_PX: 700 };
+  eq(applyUserSettings({ THRESHOLD_FOCAL_PX: 0 }, t2).length, 1);
+  eq(t2.THRESHOLD_FOCAL_PX, 700);
 });
 test("追蹤器：走路晃動中漏抓一幀，用實際累積的鏡頭位移推算，ID 不變", () => {
   // 手機半步換一次方向：漏抓期間畫面實際只移了 +10 px，但「現在」的轉動速度是往回 -300 px/s
@@ -1527,6 +1531,10 @@ test("影片分析：CSV、設定覆寫檢查、幀時間", () => {
     .concat([{ id: 9, t: 3, predicted: 0, ttc: 0.1 }, { id: 7, t: 4.5, predicted: 1, ttc: 9 }]);
   eq(ttcError(rows, 5), { id: 7, n: 4, mae: 0.2 });
   eq(ttcError([], 5), null);
+  // 多人影片：路過的人（9 號）出現比較多幀，但會撞上的人（7 號）走得比較近、框比較大，要量 7 號（IMG_4648）
+  const crowd = [1, 2, 2.5, 3, 4].map(t => ({ id: 7, t, predicted: 0, ttc: +(5 - t + 0.2).toFixed(1), y1: 100, y2: 100 + 60 * t }))
+    .concat([0.5, 1, 1.5, 2, 2.5, 3, 3.5].map(t => ({ id: 9, t, predicted: 0, ttc: 0.1, y1: 200, y2: 320 })));
+  eq(ttcError(crowd, 5).id, 7);
 });
 test("實驗二：標註檔、每段第一句警報、精確率／召回率／F1／提前時間／方向", () => {
   const labels = parseLabels("﻿檔名,應警示,碰撞時刻,方向\na.mp4,1,4.0,中\nb.mp4,1,3.0,左\nc.mp4,0,,\nd.mp4,1,5.0,右\ne.mp4,0,,");
@@ -1537,6 +1545,8 @@ test("實驗二：標註檔、每段第一句警報、精確率／召回率／F1
   eq(clipAlert([speech(1, "前方紅燈"), speech(2.5, "注意，正前方行人"), speech(3, "危險")]),
      { alerted: true, firstT: 2.5, dir: "center", count: 2, tierT: { 注意: 2.5, 危險: 3 } });
   eq(clipAlert([speech(1, "行人很近")]).alerted, false);   // 靠近提醒不是碰撞警報
+  // 第一句「注意」講的是旁邊路過的人，「停」才是快撞上的那個：方向看「停」（IMG_4648）
+  eq(clipAlert([speech(2.3, "注意，左前方行人"), speech(3.1, "停，正前方行人")]).dir, "center");
   const clips = [
     { file: "a.mp4", alerted: true, firstT: 1.5, dir: "center", tierT: { 注意: 1.5, 危險: 3, 停: 4.5 } },   // 正確警示，提前 2.5 秒，方向對；「停」在碰撞後不算
     { file: "b.mp4", alerted: true, firstT: 3.5, dir: "left" },     // 碰撞後才響：漏報（太晚）

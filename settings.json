@@ -5,9 +5,9 @@
   "PROXIMITY_ORANGE_RATIO": 0.10,
   "PROXIMITY_RED_RATIO": 0.25,
 
-  "_鏡頭": "鏡頭離地高度（公分，胸前背帶約 120）與焦距（像素，用 tools/calibrate_camera.py 校正後填入）",
+  "_鏡頭": "鏡頭離地高度（公分，胸前背帶約 120）與焦距（像素，以長邊 640 計；iPhone 實拍校正約 430，換手機要重新校正）",
   "CAMERA_HEIGHT_CM": 120.0,
-  "CAMERA_FOCAL_LENGTH_PX": 700.0,
+  "CAMERA_FOCAL_LENGTH_PX": 430.0,
 
   "_速度": "靠近速度（面積變化率 %/秒）與橫向速度（每秒移動幾個物體高度）的快速門檻",
   "GROWTH_RUN_MIN_PCT_S": 60.0,

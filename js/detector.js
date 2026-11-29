@@ -4,7 +4,7 @@ import {
   classifyApproach, classifyGrowth, classifyProximity, collisionProbability, combinedRiskPct, computeIou,
   depthDistanceM, distanceEstimates, effectiveOccupancy, estimatePersonDistanceCm, findDepthHazards, median,
   groundApproach, groundPoint, groundPointByHeight, groundPlaneDistanceM, groundReferenceDistanceM, lateralRate, lateralToSpeedPct, hitRadiusM, linearSlope, loomingDhDt, loomingRate, predictCollision,
-  exitingFrame, regressionWindow, relativeVelocity, scaleInvariantLanding, trajectoryOnCourse, truncationSides,
+  exitingFrame, focalScale, regressionWindow, relativeVelocity, scaleInvariantLanding, trajectoryOnCourse, truncationSides,
 } from "./analysis.js";
 import { maskElongation } from "./yolo.js";
 import { ByteTracker } from "./tracker.js";
@@ -173,7 +173,7 @@ export class HazardDetector {
       const [x1, y1, x2, y2] = det.box;
       const bw = Math.max(1, x2 - x1), bh = Math.max(1, y2 - y1), aspect = bw / bh;
       if (!this.trackedObjects.has(trackId)) {
-        if (bh < C.MIN_BOX_HEIGHT_RATIO * h) continue;
+        if (bh < C.MIN_BOX_HEIGHT_RATIO * focalScale() * h) continue;
         // 常識檢查：地面上的東西不會在天上（鏡頭大致水平時，它們的底邊都在地平線以下）
         if (y2 < C.GROUND_MIN_FOOT_RATIO * h) continue;
       }
@@ -312,7 +312,7 @@ export class HazardDetector {
     } else {
       current = this.predictDetections(w, h, now);     // 非偵測幀用追蹤預測，降低運算量
     }
-    current = deduplicateDetections(current).filter(d => d.realArea / totalPixels >= C.RELEVANCE_MIN_OCCUPANCY_RATIO);
+    current = deduplicateDetections(current).filter(d => d.realArea / totalPixels >= C.RELEVANCE_MIN_OCCUPANCY_RATIO * focalScale() ** 2);
 
     // 地面基準：畫面最下方挖掉物體的部分；走到很近時腳會蓋住地面，不能拿物體當基準
     let groundDisp = null;
@@ -428,7 +428,7 @@ export class HazardDetector {
         // 這段時間框總共才長大幾個像素：跟框本身的抖動分不出來，不算在靠近。
         // 剛看到的物體只有三四個樣本時最容易這樣，遠處的機車會因此被喊「停」
         const grownPx = dhDt * (ts[ts.length - 1] - ts[0]);
-        if (!C.TTC_LOWER_BOUND && dhDt > 0 && grownPx < Math.max(C.LOOMING_MIN_GROWTH_PX, C.LOOMING_MIN_GROWTH_RATIO * height)) dhDt = 0;
+        if (!C.TTC_LOWER_BOUND && dhDt > 0 && grownPx < Math.max(C.LOOMING_MIN_GROWTH_PX * focalScale(), C.LOOMING_MIN_GROWTH_RATIO * height)) dhDt = 0;
         const rawDistanceSpeed = -linearSlope(ts, hs.map(estimatePersonDistanceCm));
         distanceSpeedCmS = (1 - C.DISTANCE_SMOOTH_ALPHA) * prev.distanceSpeedCmS + C.DISTANCE_SMOOTH_ALPHA * rawDistanceSpeed;
         approachState = classifyApproach(distanceSpeedCmS);
@@ -502,7 +502,7 @@ export class HazardDetector {
       // 腳底向量判定會撞上之後，人走近到腳出了畫面就量不到落地點了，但他還在走過來：照最後的 TTC 繼續倒數。
       // 這時框高那邊算得出 TTC、卻因為畫面上的位置沒動而認為不會撞上，不能讓它把警報取消
       // 框明顯在變小就是對方停下來或走開了，不再倒數
-      const shrinking = dhDt <= -Math.max(C.MIN_DH_DT_FOR_TTC, C.RECEDING_MIN_RATE * height);
+      const shrinking = dhDt <= -Math.max(C.MIN_DH_DT_FOR_TTC * focalScale(), C.RECEDING_MIN_RATE * height);
       const groundHold = ttcSource !== "ground" && prev && prev.ttcSource === "ground" && sidesForTtc.has("bottom")
         && !shrinking && now - prev.ttcMeasuredAt <= C.TTC_CLIPPED_HOLD_SEC;
       // GROUND_HOLD_KEEPS_SHORTER：框高說「會撞上但比較晚」也不能取代倒數（實拍 IMG_4571 7.70 秒：0.78 → 2.84，「停」掉回「注意」）
@@ -514,7 +514,7 @@ export class HazardDetector {
       // 腳出畫面（只切到下緣）但頭看得到：改用頭頂到地平線的距離當尺度（停在面前的人常常是這樣）
       const onlyBottom = sidesForTtc.size === 1 && sidesForTtc.has("bottom");
       const scaleSamples = !sidesForTtc.size ? win.filter(p => !p[6] && !p[7] && !p[8]).map(p => [p[0], p[3]])
-        : onlyBottom ? win.filter(p => !p[6] && !p[8] && p[5] >= C.TOP_SCALE_MIN_PX).map(p => [p[0], p[5]]) : [];
+        : onlyBottom ? win.filter(p => !p[6] && !p[8] && p[5] >= C.TOP_SCALE_MIN_PX * focalScale()).map(p => [p[0], p[5]]) : [];
       const contradicted = C.TTC_HOLD_RELEASE_ON_CONTRADICTION && !isPredicted && !occludedByFront
         && scaleSamples.length >= C.TRAJECTORY_MIN_FRAMES
         && loomingRate(scaleSamples.map(p => p[0]), scaleSamples.map(p => p[1])) < C.TTC_HOLD_CONTRADICT_RATIO / Math.max(countdown, 0.1);
@@ -537,13 +537,11 @@ export class HazardDetector {
       const zoneHits = zoneOn ? (prev ? prev.zoneHits : 0) + (newEvidence ? 1 : 0) : 0;
       const zoneSince = zoneOn ? (prev?.zoneSince ?? (newEvidence ? now : null)) : null;
       const trackedLongEnough = win.length > 1 && win[win.length - 1][0] - win[0][0]
-        >= (height >= C.ZONE_NEAR_HEIGHT_RATIO * h ? C.ZONE_MIN_SPAN_NEAR_SEC : C.ZONE_MIN_SPAN_SEC);
-      const far = height < C.ZONE_FAR_HEIGHT_RATIO * h;
+        >= (height >= C.ZONE_NEAR_HEIGHT_RATIO * focalScale() * h ? C.ZONE_MIN_SPAN_NEAR_SEC : C.ZONE_MIN_SPAN_SEC);
+      const far = height < C.ZONE_FAR_HEIGHT_RATIO * focalScale() * h;
       const needSec = far ? C.ZONE_CONFIRM_SEC_FAR : heldTtc > C.TTC_URGENT_SEC ? C.ZONE_CONFIRM_SEC : C.ZONE_CONFIRM_SEC_URGENT;
       // 議會二：腳出畫面只代表「很近」，不代表「會撞上」：開了與尺度無關的落點時，要它也判定會撞上才能不等
-      // 下緣＋側邊都被切（從角落進來）不代表就在正前方：URGENT_SHORTCUT_BOTTOM_ONLY 時只有「只切下緣」能不等
-      const footOut = C.URGENT_SHORTCUT_BOTTOM_ONLY ? onlyBottom : sidesForTtc.has("bottom");
-      const zoneLongEnough = C.ZONE_CONFIRM_OFF || !far && heldTtc <= C.TTC_URGENT_SEC && footOut
+      const zoneLongEnough = C.ZONE_CONFIRM_OFF || !far && heldTtc <= C.TTC_URGENT_SEC && sidesForTtc.has("bottom")
         && (!C.LANDING_SCALE_INVARIANT || !!siLanding?.hit) ? zoneHits >= 1
         : zoneHits >= C.ZONE_CONFIRM_MIN_HITS && zoneSince != null && now - zoneSince >= needSec - 1e-6;
       if (C.DEBUG_TTC_TRACE) (globalThis.__ttcTrace ??= []).push({
@@ -552,7 +550,7 @@ export class HazardDetector {
         dhDt: +dhDt.toFixed(2), ttc: +(+ttc).toFixed(3), heldTtc: +(+heldTtc).toFixed(3), measured, ttcSource,
         countdown: +(+countdown).toFixed(3), groundHold: !!groundHold, groundTtc: ground ? +(+ground.ttc).toFixed(3) : null,
         inZone: inCollisionZone, siHit: !!siLanding?.hit, siX: siLanding ? +siLanding.xAtContactM.toFixed(2) : null, zoneHits, shortcut: !C.ZONE_CONFIRM_OFF && !far && heldTtc <= C.TTC_URGENT_SEC
-          && footOut && (!C.LANDING_SCALE_INVARIANT || !!siLanding?.hit),
+          && sidesForTtc.has("bottom") && (!C.LANDING_SCALE_INVARIANT || !!siLanding?.hit),
       });
       const zoneConfirmed = inCollisionZone && (trackedLongEnough || (prev && prev.zoneConfirmed))
         && (!(heldTtc <= C.TTC_DANGER_SEC) || zoneLongEnough || (prev && prev.zoneConfirmed && zoneHits > 0));
@@ -609,11 +607,11 @@ export class HazardDetector {
       // 距離分級：遮擋或截斷時改用融合距離反推的比例；框貼齊畫面下緣（腳已出畫面）至少偏近
       let proximityLevel = classifyProximity(levelRatio, prev ? prev.proximityLevel : null, proximityScale);
       if (C.TRUNCATED_BOTTOM_MIN_ORANGE && truncated.has("bottom") && proximityLevel === "GREEN"
-          && height >= C.TRUNCATED_NEAR_MIN_HEIGHT * h) proximityLevel = "ORANGE";
+          && height >= C.TRUNCATED_NEAR_MIN_HEIGHT * focalScale() * h) proximityLevel = "ORANGE";
       if (jumped && prev) proximityLevel = prev.proximityLevel;   // 框錯的那一幀不改距離分級
       const speedLevel = classifyGrowth(speedPctS, prev ? prev.speedLevel : null);
       // 以預測軌跡為主：沿軌跡外推後不在行走路徑上、或正在遠離的物體，距離與速度風險打折
-      const receding = dhDt <= -Math.max(C.MIN_DH_DT_FOR_TTC, C.RECEDING_MIN_RATE * height);
+      const receding = shrinking;   // 同一條規則：框明顯在變小 = 對方停下或走開
       // 錯身而過的人也不算在路徑上：兩個人對向走，面積本來就變得很快，不能因此念「很快」
       const onCourse = !receding && (inCollisionZone || (!passingBy && trajectoryOnCourse(footX, x2 - x1, w, relativeVx, ttc,
         C.COLLISION_ZONE_RATIO, C.COURSE_HORIZON_SEC, pathCenterX)));

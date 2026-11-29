@@ -136,8 +136,8 @@ export function ttcIsMeaningful(ttcSec) {
 export function computeTtc(height, dhDt) {
   // 信賴下界模式：dh/dt 已經是保守估計，雜訊大時自然接近 0，不需要另外的門檻
   if (C.TTC_LOWER_BOUND) return dhDt > 0 ? Math.max(0, Math.min(height / dhDt, C.TTC_MAX_CLAMP_SEC)) : Infinity;
-  if (C.TTC_FLOOR_NORMALIZED ? dhDt < C.TTC_FLOOR_ABS_MIN || dhDt < C.TTC_FLOOR_REL * height
-    : dhDt < C.MIN_DH_DT_FOR_TTC) return Infinity;
+  if (C.TTC_FLOOR_NORMALIZED ? dhDt < C.TTC_FLOOR_ABS_MIN * focalScale() || dhDt < C.TTC_FLOOR_REL * height
+    : dhDt < C.MIN_DH_DT_FOR_TTC * focalScale()) return Infinity;
   return Math.max(0, Math.min(height / dhDt, C.TTC_MAX_CLAMP_SEC));
 }
 
@@ -217,7 +217,7 @@ export function loomingRate(times, sizes, z = 0) {
 // 腳被切掉又很矮（鏡頭上仰時最下緣露出的一顆頭）量不出靠近速度，不算。
 // 框都沒被切到時也要對照框寬：真的靠近時高和寬一起變大，只有高變大多半是從遮擋後露出來。
 export function loomingDhDt(win, height, sides, reachesPath = false, frameHeight = 0) {
-  if (frameHeight && sides.has("bottom") && !sides.has("top") && height < C.TRUNCATED_NEAR_MIN_HEIGHT * frameHeight) return 0;
+  if (frameHeight && sides.has("bottom") && !sides.has("top") && height < C.TRUNCATED_NEAR_MIN_HEIGHT * focalScale() * frameHeight) return 0;
   const left = sides.has("left"), right = sides.has("right");
   if (!sides.has("top") && !sides.has("bottom")) {
     // 剛從畫面側邊進來、還沒到路徑：看得到的部分越來越多，框高不代表真的在靠近
@@ -245,7 +245,7 @@ export function loomingDhDt(win, height, sides, reachesPath = false, frameHeight
   const widthRate = !left && !right ? loomingRate(ts, win.map(p => p[4]), z) : null;
   if (sides.has("top") || sides.has("bottom")) {
     const tops = win.map(p => p[5]);
-    if (!sides.has("top") && Math.min(...tops) >= C.TOP_SCALE_MIN_PX) rate = loomingRate(ts, tops, z);
+    if (!sides.has("top") && Math.min(...tops) >= C.TOP_SCALE_MIN_PX * focalScale()) rate = loomingRate(ts, tops, z);
     else rate = widthRate ?? 0;
   } else if (rate > 0 && widthRate != null && widthRate < rate * C.LOOMING_MIN_WIDTH_SHARE) {
     rate = 0;
@@ -266,7 +266,7 @@ export function scaleInvariantLanding(win, xShift, rawLabel, ttc, wasHit = false
   const cx = p => (p[6] ? p[9] : p[1]);
   let pts = win.filter(p => sideOk(p) && !p[7] && !p[8]).map(p => [p[0], (cx(p) + xShift) / p[3]]), scaleM = heightCm / 100;
   if (pts.length < C.TRAJECTORY_MIN_FRAMES && heightCm > C.CAMERA_HEIGHT_CM) {
-    pts = win.filter(p => sideOk(p) && !p[8] && p[5] >= C.TOP_SCALE_MIN_PX).map(p => [p[0], (cx(p) + xShift) / p[5]]);
+    pts = win.filter(p => sideOk(p) && !p[8] && p[5] >= C.TOP_SCALE_MIN_PX * focalScale()).map(p => [p[0], (cx(p) + xShift) / p[5]]);
     scaleM = (heightCm - C.CAMERA_HEIGHT_CM) / 100;
   }
   if (pts.length < C.TRAJECTORY_MIN_FRAMES) return null;
@@ -323,7 +323,7 @@ export function trajectoryOnCourse(footX, objectWidth, frameWidth, relativeVx, t
 // 落地點 → 地面座標 [橫向 X, 前方 Z]（公尺，使用者在原點、面向 +Z）。
 // xFromHeadingPx：落地點離行走方向中心幾像素；belowHorizonPx：落地點在地平線下幾像素
 export function groundPoint(xFromHeadingPx, belowHorizonPx, frameWidth, frameHeight) {
-  if (!(belowHorizonPx >= C.GROUND_MIN_BELOW_PX)) return null;   // 太接近地平線：差一個像素就是好幾公尺
+  if (!(belowHorizonPx >= C.GROUND_MIN_BELOW_PX * focalScale())) return null;   // 太接近地平線：差一個像素就是好幾公尺
   const cameraM = C.CAMERA_HEIGHT_CM / 100;
   return [xFromHeadingPx * cameraM / belowHorizonPx, cameraM * focalPx(frameWidth, frameHeight) / belowHorizonPx];
 }
@@ -381,6 +381,11 @@ export function collisionProbability({ ttc, predictedX, objectWidth, frameWidth,
 // 手機直拿時畫面是 480×640：感光元件還是同一個，要看長邊，用寬邊換算距離會少算 1/4。
 export function focalPx(frameWidth, frameHeight = 0) {
   return C.CAMERA_FOCAL_LENGTH_PX * Math.max(frameWidth, frameHeight) / C.FRAME_WIDTH;
+}
+// 用像素或「佔畫面幾成」寫的門檻，其實代表一段距離或一個角度，是在焦距 THRESHOLD_FOCAL_PX 的鏡頭下調的。
+// 框的大小跟焦距成正比：換了鏡頭（實拍校正後 700 → 430）要乘上這個比例，門檻代表的距離才不變；面積類的門檻乘平方
+export function focalScale() {
+  return C.THRESHOLDS_FOLLOW_FOCAL ? C.CAMERA_FOCAL_LENGTH_PX / C.THRESHOLD_FOCAL_PX : 1;
 }
 
 // 鏡頭水平架設時，畫面最下緣看到的地面離使用者多遠（公尺）

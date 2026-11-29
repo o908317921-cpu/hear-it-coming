@@ -6,7 +6,7 @@ import { YoloSegmenter } from "../js/yolo.js";
 import { DepthWorker } from "../js/depth.js";
 import { HazardDetector } from "../js/detector.js";
 import { AlertEngine, alertLevelOf } from "../js/alerts.js";
-import { toCsv, parseOverrides, frameTimes, ttcError, parseLabels, clipAlert, evaluateClips, labelTemplate } from "./video-core.js";
+import { toCsv, parseOverrides, frameTimes, ttcError, parseLabels, clipAlert, evaluateClips, labelTemplate, boxNoise } from "./video-core.js";
 
 const $ = id => document.getElementById(id);
 const log = t => { $("log").textContent = t; };
@@ -66,7 +66,9 @@ async function run() {
       configName = "";
       const res = await withSettings(over, () => analyzeAll(files, fps, over, labels));
       summaryRows = res.rows;
-      log(res.lines.join("\n"));
+      const noise = boxNoise(trackRows, fps), f1 = x => x.toFixed(1);
+      log([...res.lines, "", `框的雜訊（行人、每秒 10 幀取樣；tests/sim.js 的 NOISE 照這個填）：追蹤中途漏抓 ${f1(noise.dropout * 100)}%`,
+        ...noise.bins.filter(b => b.n).map(b => `框高約 ${b.height.toFixed(0)} px（${b.n} 個樣本）：上左右邊 σ ${f1(b.side)} px、下緣 σ ${f1(b.bottom)} px`)].join("\n"));
     } else {
       const table = [], details = [];
       for (const [name, extra] of ABLATIONS) {

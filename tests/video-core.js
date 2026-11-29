@@ -117,6 +117,49 @@ export function evaluateClips(clips, labels) {
            rows, unlabeled };
 }
 
+// 實拍框的雜訊（tests/sim.js 的 NOISE 照這個填）：rows 是「每幀物體」，只看框沒碰到畫面邊的人。
+// 看框寬和框高（不看邊的位置：邊走邊拍時整個畫面在晃，模擬器另外模擬晃動，相減後晃動就消掉了）：
+// fps 是分析時每秒取幾幀；每隔幾幀取一個樣本，湊成約每秒 10 個（= 手機的幀率），用前後共 9 個樣本擬合直線（扣掉走近的趨勢），
+// 殘差的標準差除以 √(8/9) 修正擬合吃掉的部分。框寬 = 左右兩邊相減，所以每條側邊 σ = 寬的 σ ÷ √2；
+// 上緣當成和側邊一樣，下緣（腳）σ = √(高的 σ² − 上緣 σ²)。依框高分組。
+// 漏抓 = 同一個追蹤第一次到最後一次真的偵測之間，被預測補上的比例
+export function boxNoise(rows, fps = 30) {
+  const step = Math.max(1, Math.round(fps / 10));
+  const tracks = {}, size = {};
+  for (const r of rows) {
+    if (r.label !== "person") continue;
+    (tracks[`${r.file}#${r.id}`] ??= []).push(r);
+    const s = size[r.file] ??= [0, 0];
+    s[0] = Math.max(s[0], +r.x2 + 1); s[1] = Math.max(s[1], +r.y2 + 1);
+  }
+  let inner = 0, missed = 0;
+  const res = { width: [], height: [] };
+  for (const list of Object.values(tracks)) {
+    const real = list.flatMap((r, i) => (+r.predicted ? [] : [i]));
+    if (real.length > 1) for (let i = real[0]; i <= real.at(-1); i++) { inner++; missed += +list[i].predicted; }
+    const [W, H] = size[list[0].file];
+    const g = list.filter(r => !+r.predicted && r.frame % step === 0 && r.x1 > 2 && r.y1 > 2 && r.x2 < W - 3 && r.y2 < H - 4)
+      .map(r => [+r.t, r.x2 - r.x1, r.y2 - r.y1]);
+    for (let i = 4; i < g.length - 4; i++) {
+      const w = g.slice(i - 4, i + 5);
+      if (w[8][0] - w[0][0] > 1.5 * 8 * step / fps) continue;   // 中間斷掉太久，不是連續的樣本
+      const mt = w.reduce((a, p) => a + p[0], 0) / 9, sxx = w.reduce((a, p) => a + (p[0] - mt) ** 2, 0);
+      for (const [k, name] of [[1, "width"], [2, "height"]]) {
+        const my = w.reduce((a, p) => a + p[k], 0) / 9, b = w.reduce((a, p) => a + (p[0] - mt) * (p[k] - my), 0) / sxx;
+        res[name].push([g[i][k] - my - b * (g[i][0] - mt), g[i][2]]);
+      }
+    }
+  }
+  const sd = xs => (xs.length ? Math.sqrt(xs.reduce((a, [e]) => a + e * e, 0) / xs.length / (8 / 9)) : NaN);
+  const bins = [[0, 150], [150, 250], [250, Infinity]].map(([lo, hi]) => {
+    const pick = k => res[k].filter(([, h]) => h >= lo && h < hi);
+    const hs = pick("height"), side = sd(pick("width")) / Math.SQRT2;
+    return { height: hs.length ? hs.reduce((a, [, h]) => a + h, 0) / hs.length : NaN, n: hs.length,
+             side, bottom: Math.sqrt(Math.max(0, sd(hs) ** 2 - side ** 2)) };
+  });
+  return { dropout: inner ? missed / inner : NaN, bins };
+}
+
 // 標註範本：選好的影片檔名先填好，其他欄留空讓人填（實驗二要標 180 段，不用一個個打檔名）
 export function labelTemplate(names) {
   return ["檔名,應警示,碰撞時刻,方向", ...[...names].sort((a, b) => a.localeCompare(b, "zh-Hant", { numeric: true })).map(n => `${n},,,`)].join("\n");

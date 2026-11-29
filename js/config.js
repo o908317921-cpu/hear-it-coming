@@ -79,7 +79,11 @@ export const C = {
   // ---------- 單眼相機距離估算 ----------
   CAMERA_HEIGHT_CM: 120.0,
   PERSON_REAL_HEIGHT_CM: 170.0,
-  CAMERA_FOCAL_LENGTH_PX: 700.0,
+  // 用像素或「佔畫面幾成」寫的門檻（框高、成長量、地平線上下幾像素…）都是在焦距 700 的鏡頭下調的：
+  // 開啟時乘上 焦距 ÷ THRESHOLD_FOCAL_PX（面積乘平方），換了鏡頭門檻代表的距離不變（js/analysis.js focalScale）
+  THRESHOLDS_FOLLOW_FOCAL: true,
+  THRESHOLD_FOCAL_PX: 700,
+  CAMERA_FOCAL_LENGTH_PX: 430.0,  // 以長邊 640 計；2026-11-29 用 iPhone 實拍（書包每 2 m、行人身高 172 cm）校正，原本 700 讓距離多算約 30–50%
   APPROACH_SPEED_THRESHOLD_CM_S: 3.0,
   DISTANCE_SMOOTH_ALPHA: 0.25,
 
@@ -178,6 +182,8 @@ export const C = {
   ANALYSIS_TIMEOUT_MS: 20000,     // 一幀分析超過這個時間視為卡住（例如顯示晶片當掉），要告訴使用者
   MASK_MIN_CONTOUR_AREA: 90,
   MASK_QUALITY_MIN_RATIO: 0.25,
+  // 比畫面面積這個比例還小的物體不算（太遠）。焦距 700 時調的值，實際用的時候乘 (焦距/700)²（THRESHOLDS_FOLLOW_FOCAL）：
+  // 焦距 430 時是 0.00057，腳踏車約 25 m 就開始追蹤（沒換算時要到 15 m）
   RELEVANCE_MIN_OCCUPANCY_RATIO: 0.0015,
   GLOBAL_BLUR_SHARPEN_THRESHOLD: 150.0,
   SHARPEN_AMOUNT: 1.3,
@@ -277,7 +283,7 @@ export const C = {
   // 模擬：錯身 0.9 m 誤報 21→8/48（1.0 秒時外推的落點在 0.5～1.2 m 之間亂跳，半徑只有 0.6 m），斜向、腳踏車也略好
   SI_WINDOW_SEC: 1.5,
   // 框只被畫面左或右邊切到時，另一邊是真的：中心改用「真的那邊 − 半個身寬」（身寬用這條軌跡沒被切時的寬高比），
-  // 這樣的樣本也能算落點。斜向切入的人常常就在畫面邊緣（方位約 22°，手機半視角約 25°）
+  // 這樣的樣本也能算落點。斜向切入的人常常就在畫面邊緣（方位約 22°；舊的模擬鏡頭半視角約 25°，實拍校正後約 37°，貼邊的情況變少）
   SI_SIDE_CUT_CORRECT: true,
   SI_DEFAULT_ASPECT: 0.35,        // 還沒看過完整的框時用的寬高比
   // 框貼著左/右邊、而且沒被切的那一邊正往畫面外移（方位角一直往外變）：是要走出畫面的錯身，不是撞上。
@@ -287,9 +293,6 @@ export const C = {
   // 框上緣先是肩膀再跳到頭頂，會被當成快速靠近（實拍 IMG_4571 斜向來人 4.633 秒 TTC 0.45 秒）。
   // 模擬種子 5–8（一般與加倍雜訊）四組數字與關閉時完全相同；實拍那句誤報的「停」消失、正面來人的警報不變
   LOOMING_ENTRY_TRIM: true,
-  // 緊急捷徑（腳出畫面就不等確認）只限「只有下緣被切」；從角落進來（下緣＋側邊）照常等確認。
-  // 不採用：加倍雜訊的驗證場景漏報 0 → 2.8%；實拍 IMG_4571 也只讓「停」晚 0.1 秒
-  URGENT_SHORTCUT_BOTTOM_ONLY: false,
   // 框只被側邊切到、還沒到路徑時，用頭已經進畫面的樣本算框高成長率（原本一律不算）：
   // 會撞上的斜向來人方位角不變，一路貼著畫面邊緣長大，原本整段都算不出 TTC。
   // 模擬種子 5–8：加倍雜訊斜向切入及時 4/12 → 8/12、主要場景 73.8 → 78.6%；漏報、誤報不變；一般雜訊主要場景少 1 次及時

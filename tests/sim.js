@@ -1,16 +1,23 @@
 // 模擬實驗：沒有實拍影片時，用「已知真實碰撞時間」的合成場景，跑真正的 HazardDetector，
 // 比較各種辨識流程組合的「及時警告率、誤報率、最差提前時間」。
 // 畫面是針孔相機投影出來的框（加上框抖動、漏抓、偶爾框錯、胸前手機走路的上下晃與左右擺＋對應的陀螺儀讀數）。
-// shortcut: 框的雜訊模型是猜的（σ = 1.5 px + 2% 框高），實測 σ_h 之後要把 NOISE 換成量到的值
+// 框的雜訊照實拍量的（2026-11-29，6 段影片、行人、每秒 10 幀取樣，tests/video.html 跑完會印出來）：
+// 側邊與上緣 σ ≈ 0.5 px + 1.05% 框高、下緣（腳，走路時前後擺）≈ 0.5 px + 2.7% 框高、追蹤中途漏抓 1.4%、框錯（框高突然差 10% 以上）約 0.3%。
+// 原本是猜的（每條邊 1.5 px + 2%、漏抓 5%、框錯 2%），比實拍大約 2 倍。手機晃動（pitchDeg、yawDeg、stepHz）還是猜的：影片沒有陀螺儀資料
 import { C } from "../js/config.js";
 import { focalPx } from "../js/analysis.js";
 import { alertLevelOf } from "../js/alerts.js";
 import { HazardDetector } from "../js/detector.js";
 
-const W = 640, H = 480, F = focalPx(W, H);
-export const NOISE = { edgePx: 1.5, edgeRatio: 0.02, dropout: 0.05, glitch: 0.02, pitchDeg: 2.5, yawDeg: 3, stepHz: 1.8 };
-// 「加倍雜訊」（壓力測試）：報告的壓力數據和回歸測試都用這一組，只在這裡改
-export const STRESS_NOISE = { edgePx: 3, edgeRatio: 0.04, dropout: 0.1, glitch: 0.05, pitchDeg: 5 };
+// 手機直放在胸前：畫面是直的 480×640（App 要 640×480，直拿時手機給直的；實拍影片也是直的）。11-29 以前誤用橫的 640×480，
+// 左右看得到的範圍變成半邊 37°（直拿只有約 29°），「佔畫面高度幾成」的門檻代表的距離也不同。
+// 鏡頭就是設定裡的焦距（已用實拍校正）。每次 runOnce 重讀，回歸測試才能換回舊的鏡頭和畫面
+// headOutShoulder：人的中心（頭）跑出畫面左右邊時，框的上緣是肩膀不是頭頂（實拍 IMG_4571 的灰帽T，11-29 加入）
+export const FRAME = { w: 480, h: 640, headOutShoulder: true };
+let W = FRAME.w, H = FRAME.h, F = focalPx(W, H);
+export const NOISE = { edgePx: 0.5, edgeRatio: 0.0105, footRatio: 0.027, dropout: 0.015, glitch: 0.005, pitchDeg: 2.5, yawDeg: 3, stepHz: 1.8 };
+// 「加倍雜訊」（壓力測試）：實測值全部乘 2（陰天、晚上、手抖得比較厲害時）。報告的壓力數據和回歸測試都用這一組，只在這裡改
+export const STRESS_NOISE = { edgePx: 1, edgeRatio: 0.021, footRatio: 0.054, dropout: 0.03, glitch: 0.01, pitchDeg: 5 };
 
 // 物體：類別、真實高、寬（公尺）。小孩用 person 類別但只有 1.1 m 高（偵測器以為是 1.7 m）
 const KINDS = {
@@ -36,7 +43,7 @@ export const SCENARIOS = [
 
 // 驗證用（議會二）：調整時沒看過的場景，避免只對上面 13 個過度擬合
 export const HELD_OUT = [
-  // 手機水平半視角約 25°（焦距 700 px、寬 640 px），30° 以外的斜向來人鏡頭根本看不到，是物理極限，所以用 20°
+  // 手機直拿時水平半視角約 29°（焦距 430 px、寬 480 px），再斜的來人鏡頭根本看不到，是物理極限，所以用 20°
   { name: "右邊 20° 斜向切入、會撞上", kind: "walker", x0: 2.9, z0: 8, vx: -2.9 / 5, vz: -8 / 5 + 1.0, u: 1.0 },
   { name: "錯身而過 0.5 m（該喊）", kind: "walker", x0: 0.5, z0: 14, vx: 0, vz: -1.3, u: 1.0 },
   { name: "錯身而過 1.2 m", kind: "walker", x0: 1.2, z0: 14, vx: 0, vz: -1.3, u: 1.0 },
@@ -48,6 +55,8 @@ export const HELD_OUT = [
 export const EXTRA = [
   { name: "走過來停在 2.5 m（我站著）", kind: "walker", x0: 0.1, z0: 10, vx: 0, vz: -1.4, u: 0, stopZ: 2.5 },
   { name: "走過來停在 1.5 m（我站著）", kind: "walker", x0: 0.1, z0: 9, vx: 0, vz: -1.4, u: 0, stopZ: 1.5 },
+  // 實拍 IMG_4571 的灰帽T：從右前方很近處斜切進畫面，頭比身體晚進來、腳又在畫面下緣外，最後從面前 1.3 m 經過（不會撞上）
+  { name: "右前方很近處斜切進畫面（頭晚進來）", kind: "walker", x0: 1.6, z0: 1.8, vx: -1.0, vz: -0.3, u: 0 },
 ];
 // 前方距離；有 stopZ 的物體走到那裡就停下（使用者站著不動時）
 function zAt(s, t) {
@@ -84,8 +93,10 @@ function boxAt(s, t, r) {
   const [dx, dy] = cameraShift(t, s.u > 0);
   const cx = W / 2 + F * x / z + dx, half = F * wm / 2 / z;
   let box = [cx - half, H / 2 - F * (hm - camH) / z + dy, cx + half, H / 2 + F * camH / z + dy];
-  const sigma = NOISE.edgePx + NOISE.edgeRatio * (box[3] - box[1]);
-  box = box.map(v => v + sigma * gauss(r));
+  // 頭在身體寬度的正中間：中心在畫面外時頭也在外面，看得到的最高點是肩膀（頭頂往下約 18% 身高）
+  if (FRAME.headOutShoulder && label === "person" && (cx < 0 || cx > W)) box[1] += F * 0.18 * hm / z;
+  const h = box[3] - box[1], sigma = NOISE.edgePx + NOISE.edgeRatio * h, foot = NOISE.edgePx + NOISE.footRatio * h;
+  box = box.map((v, i) => v + (i === 3 ? foot : sigma) * gauss(r));
   if (r() < NOISE.glitch) box[3] += 0.3 * (box[3] - box[1]);   // 偶爾框錯（框到兩個人、多框到影子）
   box = [Math.max(0, box[0]), Math.max(0, box[1]), Math.min(W - 1, box[2]), Math.min(H - 1, box[3])].map(Math.round);
   if (box[2] - box[0] < 4 || box[3] - box[1] < 8) return null;
@@ -103,12 +114,14 @@ class SimYolo {
 const frame = (() => {
   const data = new Uint8ClampedArray(W * H * 4);
   for (let i = 0; i < W * H; i++) { const v = (i * 7919) % 255; data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = v; data[i * 4 + 3] = 255; }
-  return { canvas: null, imageData: { data }, width: W, height: H };
+  return { canvas: null, imageData: { data }, width: W, height: H };   // 直的、橫的像素數一樣，換方向只改寬高
 })();
 
 const RANK = { SAFE: 0, NOTICE: 1, DANGER: 2, STOP: 3 };
 // 跑一個場景一次：回傳第一次「注意／危險／停」的時間與 TTC 誤差
 export async function runOnce(s, fps, seed) {
+  [W, H] = [FRAME.w, FRAME.h];
+  [frame.width, frame.height, F] = [W, H, focalPx(W, H)];
   const r = rng(seed), yolo = new SimYolo(), det = new HazardDetector(yolo, null);
   const tc = truth(s), end = (tc ?? 12) + 0.3, first = { NOTICE: null, DANGER: null, STOP: null }, ttcErr = [];
   const t0 = r() / fps;   // 起始相位錯開
@@ -203,4 +216,5 @@ export const ABLATIONS = [
   ["拿掉頭進畫面前的樣本修剪", { LOOMING_ENTRY_TRIM: false }],
   ["拿掉腳出畫面倒數保留較短 TTC", { GROUND_HOLD_KEEPS_SHORTER: false }],
   ["拿掉只切側邊時照算框高", { SIDE_CUT_LOOMING: false }],
+  ["門檻不跟焦距換算（沿用焦距 700 時調的像素門檻）", { THRESHOLDS_FOLLOW_FOCAL: false }],
 ];

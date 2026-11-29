@@ -3,7 +3,7 @@
 import { C, applyUserSettings, classLabel, targetClassIds, COCO_NAMES } from "../js/config.js";
 import * as A from "../js/analysis.js";
 import { AlertEngine, alertLevelOf, sceneSummary, speedDescription, frameSummary } from "../js/alerts.js";
-import { toCsv, parseOverrides, frameTimes, ttcError, parseLabels, clipAlert, evaluateClips, labelTemplate } from "./video-core.js";
+import { toCsv, parseOverrides, frameTimes, ttcError, parseLabels, clipAlert, evaluateClips, labelTemplate, boxNoise } from "./video-core.js";
 import { ByteTracker } from "../js/tracker.js";
 import { HazardDetector } from "../js/detector.js";
 import { CameraMotionEstimator } from "../js/motion.js";
@@ -76,15 +76,15 @@ test("TTC 公式", () => {
   eq(A.computeTtc(200, 0), Infinity);
 });
 test("相對 TTC 門檻（實驗開關）：遠處小框快速靠近也算得出來，關掉時維持原樣", () => {
-  // 40 px 高、每秒長 10 px：TTC 4 秒，但低於固定的 15 px/s
+  // 32 px 高、每秒長 8 px：TTC 4 秒，但低於固定的 15 px/s（焦距 430 換算後約 9.2 px/s）
   const saved = C.TTC_FLOOR_NORMALIZED;
-  C.TTC_FLOOR_NORMALIZED = false;
-  eq(A.computeTtc(40, 10), Infinity);
-  C.TTC_FLOOR_NORMALIZED = true;
   try {
-    eq(A.computeTtc(40, 10), 4);
+    C.TTC_FLOOR_NORMALIZED = false;
+    eq(A.computeTtc(32, 8), Infinity);
+    C.TTC_FLOOR_NORMALIZED = true;
+    eq(A.computeTtc(32, 8), 4);
     eq(A.computeTtc(400, 20), Infinity);   // 大框每秒只長 5%：TTC 20 秒，不算
-    eq(A.computeTtc(10, 2), Infinity);     // 低於絕對下限：當成抖動
+    eq(A.computeTtc(10, 1.5), Infinity);   // 低於絕對下限（3 px/s 換算後約 1.8）：當成抖動
   } finally { C.TTC_FLOOR_NORMALIZED = saved; }
 });
 test("線性回歸斜率", () => {
@@ -422,7 +422,7 @@ async function modelTests(log) {
 }
 
 // ---------- 依作品說明書的核心主張（對應 tests/test_blind_user.py）----------
-function headOn(distanceM, speed = 1.5, focal = 700, cameraM = 1.2, personM = 1.7) {
+function headOn(distanceM, speed = 1.5, focal = C.CAMERA_FOCAL_LENGTH_PX, cameraM = 1.2, personM = 1.7) {
   const height = focal * personM / distanceM, below = focal * cameraM / distanceM;
   return { height, dhDt: height * speed / distanceM, footY: Math.min(240 + below, 480), vy: below * speed / distanceM };
 }
@@ -498,10 +498,45 @@ test("實拍 IMG_4571：頭比身體晚進畫面，進場那段的樣本不能�
     close(A.computeTtc(400, A.loomingDhDt(frontal, 400, new Set(["bottom"]))), truth, 1e-6);
   } finally { C.LOOMING_ENTRY_TRIM = saved; }
 });
+test("模擬也重現得出頭晚進畫面的假警報：從右前方很近處斜切進來、從面前 1.3 m 經過，不能喊危險／停（LOOMING_ENTRY_TRIM）", async () => {
+  // 11-29 模擬器加入「頭在畫面外時框上緣是肩膀」之後，調參種子 21–36 × 每秒 4/7/10 幀：不修剪 2/48 次誤報、修剪 0/48
+  const { EXTRA, runOnce } = await import("./sim.js");
+  const s = EXTRA.find(x => x.name.startsWith("右前方很近處斜切進畫面"));
+  const saved = C.LOOMING_ENTRY_TRIM;
+  try {
+    C.LOOMING_ENTRY_TRIM = false;
+    assert((await runOnce(s, 7, 26007)).first.DANGER != null, "（對照）不修剪時會誤報");
+    C.LOOMING_ENTRY_TRIM = true;
+    assert((await runOnce(s, 7, 26007)).first.DANGER == null, "修剪後不該誤報");
+  } finally { C.LOOMING_ENTRY_TRIM = saved; }
+});
 test("手機直拿與橫拿的焦距相同", () => {
   close(A.pinholeDistanceM("person", 238, 480, 640), A.pinholeDistanceM("person", 238, 640, 480));
   eq(A.focalPx(480, 640), C.CAMERA_FOCAL_LENGTH_PX);
   eq(A.focalPx(640, 480), C.CAMERA_FOCAL_LENGTH_PX);
+});
+test("焦距校正：實拍 IMG_4650 用框高算的距離和書包量到的距離差不到 10%", () => {
+  // 偵測畫面 360×640；書包每 2 m 一個、行人身高 172 cm：[書包量到的距離 m, YOLO 框高 px]
+  const real = [[4.65, 165], [3.02, 231], [1.62, 460]];
+  const worst = () => Math.max(...real.map(([d, h]) => Math.abs(A.pinholeDistanceM("person", h, 360, 640) / d - 1)));
+  assert(worst() < 0.1, `誤差 ${(worst() * 100).toFixed(0)}%`);
+  const saved = C.CAMERA_FOCAL_LENGTH_PX;
+  try { C.CAMERA_FOCAL_LENGTH_PX = 700; assert(worst() > 0.5, "（對照）原本的焦距 700 會多算一半以上"); }
+  finally { C.CAMERA_FOCAL_LENGTH_PX = saved; }
+});
+test("焦距校正後的鏡頭：正面騎來的腳踏車要提前 1.5 秒以上喊危險（太小不算的面積門檻跟著焦距換算）", async () => {
+  // 鏡頭變廣、框變小，沿用配焦距 700 的面積門檻時，腳踏車要到約 15 m 才開始追蹤，只剩約 1.3 秒
+  const { SCENARIOS, runOnce } = await import("./sim.js");
+  const bike = SCENARIOS.find(s => s.name === "腳踏車正面騎來");
+  const lead = async () => { const { tc, first } = await runOnce(bike, 10, 5010); return tc - (first.DANGER ?? tc); };
+  const saved = C.THRESHOLDS_FOLLOW_FOCAL;
+  try {
+    C.THRESHOLDS_FOLLOW_FOCAL = false;
+    const before = await lead();
+    assert(before < 1.5, `（對照）沿用舊門檻時提前不到 1.5 秒，實際 ${before.toFixed(2)} 秒`);
+  } finally { C.THRESHOLDS_FOLLOW_FOCAL = saved; }
+  const after = await lead();
+  assert(after >= 1.5, `提前 ${after.toFixed(2)} 秒`);
 });
 test("朝使用者靠近的「很快」不另外報：那就是注意／危險／停", () => {
   const engine = new AlertEngine(0);
@@ -937,7 +972,20 @@ test("暫留不能把一個假 TTC 倒數成「停」：之後量到框沒在長
   assert(before === "DANGER" || before === "STOP", `（對照）沒放掉暫留時會誤報，實際 ${before}`);
   assert(after !== "DANGER" && after !== "STOP", `放掉暫留後不該喊危險／停，實際 ${after}`);
 });
-test("剛出現的近距離物體：一次雜訊 TTC 加一幀暫留，不能湊成兩次確認就喊「停」", async () => {
+// 下面幾個回歸測試的錯誤，是在實拍校正之前的模擬世界裡用固定亂數重現的：鏡頭焦距 700（比 iPhone 實際的窄）、
+// 框的雜訊是猜的（比實拍大約 2 倍）、畫面是橫的 640×480（手機其實直拿）、頭在畫面外時框上緣還是頭頂。
+// 對照組要在同樣的世界才重現得出來，所以換回去跑
+const OLD_NOISE = { edgePx: 1.5, edgeRatio: 0.02, footRatio: 0.02, dropout: 0.05, glitch: 0.02 };
+const OLD_STRESS_NOISE = { edgePx: 3, edgeRatio: 0.04, footRatio: 0.04, dropout: 0.1, glitch: 0.05, pitchDeg: 5 };
+const oldCamera = fn => async () => {
+  const { NOISE, FRAME } = await import("./sim.js");
+  const [saved, savedNoise, savedFrame] = [C.CAMERA_FOCAL_LENGTH_PX, { ...NOISE }, { ...FRAME }];
+  C.CAMERA_FOCAL_LENGTH_PX = 700;
+  Object.assign(NOISE, OLD_NOISE);
+  Object.assign(FRAME, { w: 640, h: 480, headOutShoulder: false });
+  try { await fn(); } finally { C.CAMERA_FOCAL_LENGTH_PX = saved; Object.assign(NOISE, savedNoise); Object.assign(FRAME, savedFrame); }
+};
+test("剛出現的近距離物體：一次雜訊 TTC 加一幀暫留，不能湊成兩次確認就喊「停」", oldCamera(async () => {
   // 模擬裡「往前走遠」剩下的誤報（tests/sim.js 固定亂數種子重現）：4 m 處的人一出現，框在畫面下緣切進切出，
   // 第三幀量到假 TTC，下一幀暫留，原本就湊滿兩次確認
   const { SCENARIOS, runOnce } = await import("./sim.js");
@@ -950,8 +998,8 @@ test("剛出現的近距離物體：一次雜訊 TTC 加一幀暫留，不能湊
   const [before, after] = [await danger(false), await danger(true)];
   assert(before != null, "（對照）暫留幀也算確認時會誤報");
   assert(after == null, `只算真的量到的幀後不該喊危險／停，實際第 ${after?.toFixed(2)} 秒喊了`);
-});
-test("斜向切入的人在畫面邊緣、框被切掉一邊：用沒切到的那邊推回中心，不能漏報", async () => {
+}));
+test("斜向切入的人在畫面邊緣、框被切掉一邊：用沒切到的那邊推回中心，不能漏報", oldCamera(async () => {
   // tests/sim.js 固定亂數重現：每秒 4 幀，斜向走來的人一直在畫面左緣，原本整段都沒喊
   const { SCENARIOS, runOnce } = await import("./sim.js");
   const oblique = SCENARIOS.find(s => s.name === "斜向切入、會撞上");
@@ -962,7 +1010,7 @@ test("斜向切入的人在畫面邊緣、框被切掉一邊：用沒切到的�
     C.SI_SIDE_CUT_CORRECT = true;
     assert((await runOnce(oblique, 4, 12004)).first.DANGER != null, "修正後要喊危險");
   } finally { C.SI_SIDE_CUT_CORRECT = saved; }
-});
+}));
 test("走過來停在面前 2.5 m（腳已出畫面）：停下後 1 秒內不再喊危險／停", async () => {
   // tests/sim.js 固定亂數重現：腳被切掉時暫留原本不會被「沒在靠近」放掉，雜訊 TTC 倒數到又喊「停」，整段沒停過
   const { EXTRA, runOnce } = await import("./sim.js");
@@ -977,7 +1025,7 @@ test("走過來停在面前 2.5 m（腳已出畫面）：停下後 1 秒內不�
   try { await runOnce(s, 4, 9004); } finally { HazardDetector.prototype.process = orig; }
   assert(last != null && last - stopT < 1, `停下後還喊到第 ${(last - stopT).toFixed(2)} 秒`);
 });
-test("錯身 0.9 m：x/h 說會錯開時，腳底向量不能把它推翻成會撞上", async () => {
+test("錯身 0.9 m：x/h 說會錯開時，腳底向量不能把它推翻成會撞上", oldCamera(async () => {
   const { SCENARIOS, runOnce } = await import("./sim.js");
   const pass = SCENARIOS.find(s => s.name === "錯身而過 0.9 m");
   const saved = C.SI_VETOES_GROUND;
@@ -987,8 +1035,8 @@ test("錯身 0.9 m：x/h 說會錯開時，腳底向量不能把它推翻成會�
     C.SI_VETOES_GROUND = true;
     assert((await runOnce(pass, 7, 32007)).first.DANGER == null, "x/h 否決後不該誤報");
   } finally { C.SI_VETOES_GROUND = saved; }
-});
-test("路邊站著的人 1.3 m：框貼著右邊而且正往外移（走出畫面），不能新判會撞上", async () => {
+}));
+test("路邊站著的人 1.3 m：框貼著右邊而且正往外移（走出畫面），不能新判會撞上", oldCamera(async () => {
   // tests/sim.js 固定亂數重現：經過時人從右下角走出畫面，推回的中心被切短的高度拉向中間，x/h 一幀跳進半徑
   const { SCENARIOS, runOnce } = await import("./sim.js");
   const road = SCENARIOS.find(s => s.name === "路邊站著的人 1.3 m");
@@ -999,8 +1047,8 @@ test("路邊站著的人 1.3 m：框貼著右邊而且正往外移（走出畫�
     C.SI_EXIT_VETO = true;
     assert((await runOnce(road, 10, 22010)).first.DANGER == null, "走出畫面的人不該誤報");
   } finally { C.SI_EXIT_VETO = saved; }
-});
-test("腳出畫面、腳底向量照最後的 TTC 倒數時，框高算出比較晚的 TTC 不能讓「停」掉下來（GROUND_HOLD_KEEPS_SHORTER）", async () => {
+}));
+test("腳出畫面、腳底向量照最後的 TTC 倒數時，框高算出比較晚的 TTC 不能讓「停」掉下來（GROUND_HOLD_KEEPS_SHORTER）", oldCamera(async () => {
   // 實拍 IMG_4571 7.70 秒：倒數 0.78 秒被框高的 2.84 秒取代。模擬固定亂數重現同樣的情況
   const { SCENARIOS, runOnce } = await import("./sim.js");
   const s = SCENARIOS.find(x => x.name === "路上站著的人");
@@ -1016,24 +1064,24 @@ test("腳出畫面、腳底向量照最後的 TTC 倒數時，框高算出比較
       if (on) eq(n, 0); else assert(n > 0, "（對照）不保留倒數時「停」會掉下來");
     }
   } finally { [C.GROUND_HOLD_KEEPS_SHORTER, C.DEBUG_TTC_TRACE] = saved; globalThis.__ttcTrace = undefined; }
-});
+}));
 test("exitingFrame：內側邊往外移才算走出畫面；框變大（內側邊往中間長）不算", () => {
   const mk = (x1s, x2) => x1s.map((x1, i) => [i * 0.1, (x1 + x2) / 2, 0, 300, x2 - x1]);
   assert(A.exitingFrame(mk([560, 570, 580, 590, 600], 640), "right", 0.4), "內側邊每秒往右 100 px");
   assert(!A.exitingFrame(mk([600, 590, 580, 570, 560], 640), "right", 0.4), "框往中間長（斜向來人）不算");
 });
-test("壓力雜訊錯身 0.9 m：不顯著的 x/h 斜率往 0 收，外推不再亂跳進半徑", async () => {
-  const { SCENARIOS, NOISE, STRESS_NOISE, runOnce } = await import("./sim.js");
+test("壓力雜訊錯身 0.9 m：不顯著的 x/h 斜率往 0 收，外推不再亂跳進半徑", oldCamera(async () => {
+  const { SCENARIOS, NOISE, runOnce } = await import("./sim.js");
   const pass = SCENARIOS.find(s => s.name === "錯身而過 0.9 m");
   const [savedZ, savedNoise] = [C.SI_SLOPE_SHRINK_Z, { ...NOISE }];
   try {
-    Object.assign(NOISE, STRESS_NOISE);
+    Object.assign(NOISE, OLD_STRESS_NOISE);
     C.SI_SLOPE_SHRINK_Z = 0;
     assert((await runOnce(pass, 7, 26007)).first.DANGER != null, "（對照）不收斜率時會誤報");
     C.SI_SLOPE_SHRINK_Z = 1.5;
     assert((await runOnce(pass, 7, 26007)).first.DANGER == null, "收斜率後不該誤報");
   } finally { C.SI_SLOPE_SHRINK_Z = savedZ; Object.assign(NOISE, savedNoise); }
-});
+}));
 test("模擬實驗：消融與排列組合的每個開關都存在，而且真的改到預設值", async () => {
   // 打錯字或設定改名時 evaluate 只會多塞一個沒人讀的值，那一列會悄悄跟「完整」一樣
   const { ABLATIONS, FACTORS } = await import("./sim.js");
@@ -1053,7 +1101,7 @@ test("shrinkSlope：雜訊裡的小斜率收到 0，明顯的斜率幾乎不動"
   assert(A.shrinkSlope(flat, 0.02, 0.5, 0.7, 0) === 0.02, "z = 0 時不收");
   assert(A.shrinkSlope(flat.slice(0, 3), 0.02, 0.5, 0.2, 1.5) === 0.02, "只有 3 個點時判斷不了，照原樣用");
 });
-test("錯身 0.9 m：落點的橫向擬合用較長的時間窗，外推不再亂跳進半徑", async () => {
+test("錯身 0.9 m：落點的橫向擬合用較長的時間窗，外推不再亂跳進半徑", oldCamera(async () => {
   // tests/sim.js 固定亂數重現：1 秒時間窗外推的落點在 0.5～1.2 m 間跳，半徑 0.6 m，會誤報；1.5 秒就穩了
   const { SCENARIOS, runOnce } = await import("./sim.js");
   const pass = SCENARIOS.find(s => s.name === "錯身而過 0.9 m");
@@ -1068,7 +1116,7 @@ test("錯身 0.9 m：落點的橫向擬合用較長的時間窗，外推不再�
       assert(at == null, `預設時間窗不該誤報，實際第 ${at?.toFixed(2)} 秒喊了（種子 ${seed}）`);
     }
   } finally { C.SI_WINDOW_SEC = saved; C.SI_SLOPE_SHRINK_Z = savedZ; }
-});
+}));
 test("TTC 短暫中斷時「會撞上」也跟著暫留", async () => {
   const det = new HazardDetector(new FakeYolo(n => 1190 / (6 - 0.15 * Math.min(n, 13))), null);
   const states = [];
@@ -1120,10 +1168,10 @@ test("人近到上下都超出畫面：TTC 繼續倒數，升得上「停」", a
 });
 
 // ---------- 腳底向量：斜向走來、交錯而來的行人 ----------
-// 依針孔幾何把地面上的人（橫向 x、前方 z 公尺）畫成框；鏡頭高 1.2 m、人高 1.7 m、焦距 700
+// 依針孔幾何把地面上的人（橫向 x、前方 z 公尺）畫成框；鏡頭高 1.2 m、人高 1.7 m、焦距用設定值
 // tilt：手機沒拿水平時，整個畫面上下偏移幾像素（正值 = 鏡頭朝上，畫面內容往下移）
 function personBox(x, z, tilt = 0) {
-  const height = 700 * 1.7 / z, footX = 320 + 700 * x / z, footY = 240 + tilt + 700 * 1.2 / z;
+  const height = C.CAMERA_FOCAL_LENGTH_PX * 1.7 / z, footX = 320 + C.CAMERA_FOCAL_LENGTH_PX * x / z, footY = 240 + tilt + C.CAMERA_FOCAL_LENGTH_PX * 1.2 / z;
   return [footX - height * 0.175, footY - height, footX + height * 0.175, footY].map(Math.round);
 }
 // path(t) 回傳 [x, z]；回傳每一幀的追蹤結果（每秒 10 幀）
@@ -1134,9 +1182,9 @@ async function walk(path, seconds, tilt = 0) {
   return frames;
 }
 test("腳底向量：落地點換算到地面、速度向量指向使用者就是會撞上", () => {
-  const [x, z] = A.groundPoint(700 * 2 / 6, 700 * 1.2 / 6, 640, 480);
+  const [x, z] = A.groundPoint(C.CAMERA_FOCAL_LENGTH_PX * 2 / 6, C.CAMERA_FOCAL_LENGTH_PX * 1.2 / 6, 640, 480);
   close(x, 2); close(z, 6);
-  eq(A.groundPoint(100, C.GROUND_MIN_BELOW_PX - 1, 640, 480), null, "太接近地平線不換算");
+  eq(A.groundPoint(100, C.GROUND_MIN_BELOW_PX * A.focalScale() - 1, 640, 480), null, "太接近地平線不換算");
   const samples = (p0, v) => [...Array(6).keys()].map(i => [i * 0.1, p0[0] + v[0] * i * 0.1, p0[1] + v[1] * i * 0.1]);
   const toward = A.groundApproach(samples([2, 6], [-0.5, -1.5]));
   close(toward.ttc, 3.5, 1e-6); assert(toward.missM < 1e-6);
@@ -1146,7 +1194,7 @@ test("腳底向量：落地點換算到地面、速度向量指向使用者就�
   eq(A.groundApproach(samples([0, 3], [0, 0])).ttc, Infinity, "沒在動");
   eq(A.groundApproach(samples([2, 6], [-0.5, -1.5]).slice(0, C.GROUND_MIN_SAMPLES - 1)), null, "樣本不夠");
 });
-test("腳底向量：斜向走來的人方位不變，畫面外推會漏掉，腳底向量抓得到", async () => {
+test("腳底向量：斜向走來的人方位不變，畫面外推會漏掉，腳底向量抓得到", oldCamera(async () => {
   // 從右前方 2 m、前方 6 m 朝使用者直直走來，4 秒後撞上：在畫面上的左右位置完全不動
   const toward = t => [2 * (1 - t / 4), 6 * (1 - t / 4)];
   const [enabled, scaleInvariant] = [C.GROUND_VECTOR_ENABLED, C.LANDING_SCALE_INVARIANT];
@@ -1174,7 +1222,7 @@ test("腳底向量：斜向走來的人方位不變，畫面外推會漏掉，�
   const urgent = frames.findIndex(f => f.some(t => t.inCollisionZone && t.ttcSec <= C.TTC_URGENT_SEC));
   assert(urgent > first, "腳出畫面後要繼續倒數到「停」");
   for (const f of frames.slice(first, urgent + 1)) assert(anyDanger(f), "中途不能解除");
-});
+}));
 test("腳底向量：錯身而過、遠處橫越、站在旁邊的人不算", async () => {
   const quiet = async (name, path, seconds) => {
     const frames = await walk(path, seconds), bad = frames.findIndex(anyDanger);
@@ -1187,7 +1235,7 @@ test("腳底向量：錯身而過、遠處橫越、站在旁邊的人不算", as
 });
 test("腳底向量：手機朝上或朝下拿幾度，結果一樣", async () => {
   // 60 像素約 5 度。整個身體都看得到時用框高當尺，不必假設地平線在畫面正中央
-  const [x, z] = A.groundPointByHeight(700 * 2 / 6, 700 * 1.7 / 6, "person", 640, 480);
+  const [x, z] = A.groundPointByHeight(C.CAMERA_FOCAL_LENGTH_PX * 2 / 6, C.CAMERA_FOCAL_LENGTH_PX * 1.7 / 6, "person", 640, 480);
   close(x, 2); close(z, 6);
   eq(A.groundPointByHeight(100, 200, "chair", 640, 480), null, "不知道實際高度的類別不用這個算法");
   for (const tilt of [-60, 60]) {
@@ -1505,6 +1553,27 @@ test("實驗二：標註檔、每段第一句警報、精確率／召回率／F1
   eq(r.rows.find(x => x.檔名 === "b.mp4").結果, "漏報（太晚）");
   eq(labelTemplate(["clip10.mp4", "clip2.mp4"]), ["檔名,應警示,碰撞時刻,方向", "clip2.mp4,,,", "clip10.mp4,,,"].join("\n"));   // 數字照大小排
   eq(parseLabels(labelTemplate(["x.mp4"]).replace("x.mp4,,,", "x.mp4,1,,")).get("x").alert, true);   // 範本填完就能直接讀
+});
+test("boxNoise：量得回已知的框抖動與漏抓，整個畫面一起晃不算框的雜訊", () => {
+  // 30 幀影片、走近的人：側邊 σ 2 px、下緣 σ 4 px，畫面另外上下左右晃 ±20 px；中間 6 幀漏抓
+  let s = 7;
+  const rand = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  const gauss = () => Math.sqrt(-2 * Math.log(rand())) * Math.cos(2 * Math.PI * rand());
+  const rows = [];
+  for (let i = 0; i < 600; i++) {
+    const t = i / 30, h = 100 + 4 * t, shake = 20 * Math.sin(2 * Math.PI * 1.8 * t);
+    const box = [180 - h / 4 + 2 * gauss(), 300 - h + 2 * gauss(), 180 + h / 4 + 2 * gauss(), 300 + 4 * gauss()].map(v => v + shake);
+    const [x1, y1, x2, y2] = box.map(Math.round);
+    rows.push({ file: "a.mp4", frame: i, t, id: 1, label: "person", predicted: i >= 300 && i < 306 ? 1 : 0, x1, y1, x2, y2 });
+  }
+  rows.push({ file: "a.mp4", frame: 0, t: 0, id: 9, label: "car", predicted: 0, x1: 0, y1: 0, x2: 359, y2: 639 });   // 只看行人；這一列也撐出畫面大小
+  const { dropout, bins } = boxNoise(rows);
+  close(dropout, 6 / 600, 1e-9);
+  const b = bins.find(x => x.n);
+  assert(Math.abs(b.side - 2) < 0.5 && Math.abs(b.bottom - 4) < 1, `側邊 ${b.side.toFixed(2)}、下緣 ${b.bottom.toFixed(2)}`);
+  // 分析頁改成每秒 10 幀時（每幀都是一個樣本），也要量得到，不能因為時間間隔不同就全部丟掉
+  const at10 = boxNoise(rows.filter(r => r.frame % 3 === 0).map(r => ({ ...r, frame: r.frame / 3 })), 10).bins.find(x => x.n);
+  assert(at10 && Math.abs(at10.side - 2) < 0.5, `每秒 10 幀：側邊 ${at10?.side.toFixed(2)}`);
 });
 test("消融：ABLATE_TRACKER 時改用簡單配對，同一個物體仍是同一個編號", () => {
   const keep = C.ABLATE_TRACKER;

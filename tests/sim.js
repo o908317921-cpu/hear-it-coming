@@ -1,8 +1,9 @@
 // 模擬實驗：沒有實拍影片時，用「已知真實碰撞時間」的合成場景，跑真正的 HazardDetector，
 // 比較各種辨識流程組合的「及時警告率、誤報率、最差提前時間」。
 // 畫面是針孔相機投影出來的框（加上框抖動、漏抓、偶爾框錯、胸前手機走路的上下晃與左右擺＋對應的陀螺儀讀數）。
-// 框的雜訊照實拍量的（2026-11-29，6 段影片、行人、每秒 10 幀取樣，tests/video.html 跑完會印出來）：
-// 側邊與上緣 σ ≈ 0.5 px + 1.05% 框高、下緣（腳，走路時前後擺）≈ 0.5 px + 2.7% 框高、追蹤中途漏抓 1.4%、框錯（框高突然差 10% 以上）約 0.3%。
+// 框的雜訊照實拍量的（tests/video.html 跑完會印出來；行人、每秒 10 幀取樣）。11-29 先用 6 段室外影片，12-03 加上 16 段室內地板格子影片
+// 一起算（依樣本數加權，共約 1400 個樣本）：側邊與上緣 σ ≈ 0.5 px + 1.47% 框高（室內多人遮擋、手臂擺動，比室外大）、
+// 下緣（腳，走路時前後擺）≈ 0.5 px + 2.4% 框高、追蹤中途漏抓約 1%、框錯（框高突然差 10% 以上）約 0.3%。
 // 原本是猜的（每條邊 1.5 px + 2%、漏抓 5%、框錯 2%），比實拍大約 2 倍。手機晃動（pitchDeg、yawDeg、stepHz）還是猜的：影片沒有陀螺儀資料
 import { C } from "../js/config.js";
 import { focalPx } from "../js/analysis.js";
@@ -15,9 +16,9 @@ import { HazardDetector } from "../js/detector.js";
 // headOutShoulder：人的中心（頭）跑出畫面左右邊時，框的上緣是肩膀不是頭頂（實拍 IMG_4571 的灰帽T，11-29 加入）
 export const FRAME = { w: 480, h: 640, headOutShoulder: true };
 let W = FRAME.w, H = FRAME.h, F = focalPx(W, H);
-export const NOISE = { edgePx: 0.5, edgeRatio: 0.0105, footRatio: 0.027, dropout: 0.015, glitch: 0.005, pitchDeg: 2.5, yawDeg: 3, stepHz: 1.8 };
+export const NOISE = { edgePx: 0.5, edgeRatio: 0.0147, footRatio: 0.024, dropout: 0.01, glitch: 0.005, pitchDeg: 2.5, yawDeg: 3, stepHz: 1.8 };
 // 「加倍雜訊」（壓力測試）：實測值全部乘 2（陰天、晚上、手抖得比較厲害時）。報告的壓力數據和回歸測試都用這一組，只在這裡改
-export const STRESS_NOISE = { edgePx: 1, edgeRatio: 0.021, footRatio: 0.054, dropout: 0.03, glitch: 0.01, pitchDeg: 5 };
+export const STRESS_NOISE = { edgePx: 1, edgeRatio: 0.0294, footRatio: 0.048, dropout: 0.02, glitch: 0.01, pitchDeg: 5 };
 
 // 物體：類別、真實高、寬（公尺）。小孩用 person 類別但只有 1.1 m 高（偵測器以為是 1.7 m）
 const KINDS = {

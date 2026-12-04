@@ -83,7 +83,9 @@ export const C = {
   // 開啟時乘上 焦距 ÷ THRESHOLD_FOCAL_PX（面積乘平方），換了鏡頭門檻代表的距離不變（js/analysis.js focalScale）
   THRESHOLDS_FOLLOW_FOCAL: true,
   THRESHOLD_FOCAL_PX: 700,
-  CAMERA_FOCAL_LENGTH_PX: 430.0,  // 以長邊 640 計；2026-11-29 用 iPhone 實拍（書包每 2 m、行人身高 172 cm）校正，原本 700 讓距離多算約 30–50%
+  // 以長邊 640 計。2026-12-04 腳架＋捲尺校正（iPhone 13 Pro Max 4K30，174 cm 站在 4/6/8/10 m）：身高法 543–545、腳底法 535–550。
+  // 11-29 用書包間距估的 430 偏小（書包間距不準）；12-03 走廊地磚約 555–587。原本預設 700
+  CAMERA_FOCAL_LENGTH_PX: 545.0,
   APPROACH_SPEED_THRESHOLD_CM_S: 3.0,
   DISTANCE_SMOOTH_ALPHA: 0.25,
 
@@ -216,6 +218,10 @@ export const C = {
   // 往前走遠的人換了追蹤編號，前三個框剛好抖成在長大，一個假 TTC 被倒數 6 幀倒數到「停」（模擬：往前走遠誤報）
   TTC_HOLD_RELEASE_ON_CONTRADICTION: true,
   TTC_HOLD_CONTRADICT_RATIO: 0.5,
+  // 腳底向量的倒數（腳出畫面）只在「頭頂幾乎沒在長大」時放掉：每秒成長不到這麼多（等於 TTC > 1/值 秒）就是停下來了。
+  // 不能沿用上面的比例：快撞上時倒數很小，比例門檻變很高，真的在走近的人也會被放掉（實拍 IMG_4571 的「停」會掉下來）
+  // 0 = 關閉（照舊倒數最多 TTC_CLIPPED_HOLD_SEC）。12-04 實機：同學停在約 1.6 m，原本仍顯示「即將撞上、TTC 0.0」
+  GROUND_HOLD_STOP_RATE: 0.15,
   // 剛出現的物體（追蹤不到 ZONE_MIN_SPAN_SEC）：「連續判定會撞上 N 次」只算這一幀真的量到 TTC 的（暫留倒數的那幾幀不算新證據）。
   // 剛出現的近距離物體，第三幀量到一個雜訊 TTC、下一幀暫留，原本就湊滿兩次喊「停」（模擬：往前走遠剩下的誤報）
   ZONE_HITS_MEASURED_ONLY: true,

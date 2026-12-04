@@ -506,39 +506,51 @@ test("模擬也重現得出頭晚進畫面的假警報：從右前方很近處�
   // 11-29 模擬器加入「頭在畫面外時框上緣是肩膀」之後，調參種子 21–36 × 每秒 4/7/10 幀：不修剪 2/48 次誤報、修剪 0/48
   const { EXTRA, runOnce } = await import("./sim.js");
   const s = EXTRA.find(x => x.name.startsWith("右前方很近處斜切進畫面"));
-  const saved = C.LOOMING_ENTRY_TRIM;
+  // 這組亂數是在焦距 430（較廣的鏡頭）的模擬世界找到的，對照組固定在 430 重現；修剪後在 430 與目前的焦距都不能誤報
+  const [saved, focal] = [C.LOOMING_ENTRY_TRIM, C.CAMERA_FOCAL_LENGTH_PX];
   try {
+    C.CAMERA_FOCAL_LENGTH_PX = 430;
     C.LOOMING_ENTRY_TRIM = false;
     assert((await runOnce(s, 7, 26007)).first.DANGER != null, "（對照）不修剪時會誤報");
     C.LOOMING_ENTRY_TRIM = true;
     assert((await runOnce(s, 7, 26007)).first.DANGER == null, "修剪後不該誤報");
-  } finally { C.LOOMING_ENTRY_TRIM = saved; }
+    C.CAMERA_FOCAL_LENGTH_PX = focal;
+    assert((await runOnce(s, 7, 26007)).first.DANGER == null, "目前焦距、修剪後不該誤報");
+  } finally { [C.LOOMING_ENTRY_TRIM, C.CAMERA_FOCAL_LENGTH_PX] = [saved, focal]; }
 });
 test("手機直拿與橫拿的焦距相同", () => {
   close(A.pinholeDistanceM("person", 238, 480, 640), A.pinholeDistanceM("person", 238, 640, 480));
   eq(A.focalPx(480, 640), C.CAMERA_FOCAL_LENGTH_PX);
   eq(A.focalPx(640, 480), C.CAMERA_FOCAL_LENGTH_PX);
 });
-test("焦距校正：實拍 IMG_4650 用框高算的距離和書包量到的距離差不到 10%", () => {
-  // 偵測畫面 360×640；書包每 2 m 一個、行人身高 172 cm：[書包量到的距離 m, YOLO 框高 px]
-  const real = [[4.65, 165], [3.02, 231], [1.62, 460]];
+test("焦距校正：12-04 腳架＋捲尺（IMG_4963）用框高算的距離和捲尺距離差不到 5%", () => {
+  // 174 cm 同學站在捲尺標的 10/8/6/4 m；4K 直拍框高（3840 長邊）換算成偵測畫面 360×640：[捲尺距離 m, YOLO 框高 px]
+  // （11-29 用書包間距校正出 430，但書包間距不準：同一支手機同樣 4K30，捲尺量到約 545）
+  const real = [[10, 562.7], [8, 705.2], [6, 953.5], [4, 1441.9]].map(([d, h]) => [d, h * 640 / 3840]);
   const worst = () => Math.max(...real.map(([d, h]) => Math.abs(A.pinholeDistanceM("person", h, 360, 640) / d - 1)));
-  assert(worst() < 0.1, `誤差 ${(worst() * 100).toFixed(0)}%`);
+  assert(worst() < 0.05, `誤差 ${(worst() * 100).toFixed(1)}%`);
   const saved = C.CAMERA_FOCAL_LENGTH_PX;
-  try { C.CAMERA_FOCAL_LENGTH_PX = 700; assert(worst() > 0.5, "（對照）原本的焦距 700 會多算一半以上"); }
-  finally { C.CAMERA_FOCAL_LENGTH_PX = saved; }
+  try {
+    C.CAMERA_FOCAL_LENGTH_PX = 430; assert(worst() > 0.15, "（對照）書包估的 430 會少算兩成");
+    C.CAMERA_FOCAL_LENGTH_PX = 700; assert(worst() > 0.2, "（對照）原本的焦距 700 會多算兩成以上");
+  } finally { C.CAMERA_FOCAL_LENGTH_PX = saved; }
 });
 test("焦距校正後的鏡頭：正面騎來的腳踏車要提前 1.5 秒以上喊危險（太小不算的面積門檻跟著焦距換算）", async () => {
   // 鏡頭變廣、框變小，沿用配焦距 700 的面積門檻時，腳踏車要到約 15 m 才開始追蹤，只剩約 1.3 秒
   const { SCENARIOS, runOnce } = await import("./sim.js");
   const bike = SCENARIOS.find(s => s.name === "腳踏車正面騎來");
   const lead = async () => { const { tc, first } = await runOnce(bike, 10, 5010); return tc - (first.DANGER ?? tc); };
-  const saved = C.THRESHOLDS_FOLLOW_FOCAL;
+  // 對照組固定在較廣的鏡頭（焦距 430）重現：門檻和焦距差越多越明顯；目前焦距 545 差得少，不換算也來得及
+  const [saved, focal] = [C.THRESHOLDS_FOLLOW_FOCAL, C.CAMERA_FOCAL_LENGTH_PX];
   try {
+    C.CAMERA_FOCAL_LENGTH_PX = 430;
     C.THRESHOLDS_FOLLOW_FOCAL = false;
     const before = await lead();
-    assert(before < 1.5, `（對照）沿用舊門檻時提前不到 1.5 秒，實際 ${before.toFixed(2)} 秒`);
-  } finally { C.THRESHOLDS_FOLLOW_FOCAL = saved; }
+    assert(before < 1.5, `（對照）焦距 430、沿用舊門檻時提前不到 1.5 秒，實際 ${before.toFixed(2)} 秒`);
+    C.THRESHOLDS_FOLLOW_FOCAL = true;
+    const wide = await lead();
+    assert(wide >= 1.5, `焦距 430、門檻換算後提前 ${wide.toFixed(2)} 秒`);
+  } finally { [C.THRESHOLDS_FOLLOW_FOCAL, C.CAMERA_FOCAL_LENGTH_PX] = [saved, focal]; }
   const after = await lead();
   assert(after >= 1.5, `提前 ${after.toFixed(2)} 秒`);
 });
@@ -1255,6 +1267,21 @@ test("腳底向量：對方停下來或走開，倒數就停", async () => {
   const frames = await walk(t => (t < 2 ? [2 * (1 - t / 4), 6 * (1 - t / 4)] : [1 + 0.3 * (t - 2), 3 + 1.2 * (t - 2)]), 4);
   assert(frames.slice(0, 20).some(anyDanger), "走過來的時候要報");
   assert(!frames.slice(-8).some(anyDanger), "走開之後不能還在倒數");
+});
+test("腳底向量：腳出畫面後對方停在面前不動，倒數 1 秒內要放掉", async () => {
+  // 12-04 實機截圖：同學走到約 1.6 m 停下站著，畫面仍是「即將撞上、TTC 0.0」。
+  // 腳底向量的倒數（groundHold）原本不看「頭頂沒在長大」，人停下也照樣倒數最多 3 秒
+  const stopT = 2.6, stopAt = [2 * (1 - stopT / 4), 6 * (1 - stopT / 4)];   // 停在約 2.1 m，腳已出畫面
+  const frames = await walk(t => (t < stopT ? [2 * (1 - t / 4), 6 * (1 - t / 4)] : stopAt), 4.5);
+  assert(frames.slice(0, 26).some(anyDanger), "走過來的時候要報");
+  const late = frames.slice((stopT + 1) * 10).findIndex(anyDanger);
+  assert(late < 0, `停下超過 1 秒還在報（停下後第 ${(1 + late / 10).toFixed(1)} 秒）`);
+  const saved = C.GROUND_HOLD_STOP_RATE;
+  try {
+    C.GROUND_HOLD_STOP_RATE = 0;
+    const old = await walk(t => (t < stopT ? [2 * (1 - t / 4), 6 * (1 - t / 4)] : stopAt), 4.5);
+    assert(old.slice((stopT + 1) * 10).some(anyDanger), "（對照）關掉時應重現「停下還在倒數」");
+  } finally { C.GROUND_HOLD_STOP_RATE = saved; }
 });
 test("腳底向量：斜向切進來、會在面前撞上的人要報", async () => {
   // 使用者往前走 1.2 m/s，對方從左邊橫著走過來，兩人 3.5 秒後走到同一點

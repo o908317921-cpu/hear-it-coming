@@ -518,8 +518,12 @@ export class HazardDetector {
       const contradicted = C.TTC_HOLD_RELEASE_ON_CONTRADICTION && !isPredicted && !occludedByFront
         && scaleSamples.length >= C.TRAJECTORY_MIN_FRAMES
         && loomingRate(scaleSamples.map(p => p[0]), scaleSamples.map(p => p[1])) < C.TTC_HOLD_CONTRADICT_RATIO / Math.max(countdown, 0.1);
+      // 腳底向量的倒數也要看「頭頂停了沒」：走到面前停下的人腳已出畫面，原本照樣倒數到 TTC 0（12-04 實機截圖）
+      const stoppedInFront = C.GROUND_HOLD_STOP_RATE > 0 && groundHold && !isPredicted && !occludedByFront
+        && scaleSamples.length >= C.TRAJECTORY_MIN_FRAMES
+        && loomingRate(scaleSamples.map(p => p[0]), scaleSamples.map(p => p[1])) < C.GROUND_HOLD_STOP_RATE;
       if (measured) [heldTtc, holdCount] = [ttc, 0];
-      else if (Number.isFinite(countdown) && ((prevHold < C.TTC_HOLD_FRAMES && !contradicted) || clippedHold || groundHold)) [heldTtc, holdCount] = [countdown, prevHold + 1];
+      else if (Number.isFinite(countdown) && ((prevHold < C.TTC_HOLD_FRAMES && !contradicted) || clippedHold || (groundHold && !stoppedInFront))) [heldTtc, holdCount] = [countdown, prevHold + 1];
       else [heldTtc, holdCount] = [Infinity, 0];
       const ttcMeasuredAt = measured ? now : (prev ? prev.ttcMeasuredAt : now);
       // dh/dt 短暫低於門檻時 TTC 暫留，「會不會撞上」也要跟著暫留，否則警報與警示音會一閃一閃

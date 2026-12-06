@@ -230,8 +230,9 @@ function updatePanel(summary, update, staticHazards) {
   } else {
     setBar("distBar", 0, C.LEVEL_COLORS.GREEN); setValue("distValue", "--"); $("distDetail").textContent = "尚未偵測到行人";
   }
-  const staticText = update.alarmOn.static && (staticHazards[0] ? staticHazards[0].label : "前方障礙");
-  const texts = [update.alarmOn.ttc && "即將撞上", staticText, update.alarmOn.proximity && "物體過近", update.alarmOn.speed && "速度過快"].filter(Boolean);
+  // 字條用 bannerOn：前方已經沒有東西時很快收掉（語音的解除判斷另用 alarmOn）
+  const staticText = update.bannerOn.static && (staticHazards[0] ? staticHazards[0].label : "前方障礙");
+  const texts = [update.bannerOn.ttc && "即將撞上", staticText, update.bannerOn.proximity && "物體過近", update.bannerOn.speed && "速度過快"].filter(Boolean);
   if (texts.length) setBanner("red", "⚠ " + texts.join("、"));
   else if (update.cameraBlocked) setBanner("warn", C.CAMERA_BLOCKED_TEXT);
   else if (update.lowLight) setBanner("warn", C.LOW_LIGHT_TEXT);

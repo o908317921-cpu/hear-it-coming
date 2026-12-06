@@ -200,7 +200,7 @@ export class AlertEngine {
   update(allTracks, ts, speaking, { brightness = null, frameWidth = C.FRAME_WIDTH, staticHazards = [] } = {}) {
     // 這一幀沒有真的看到的物體（暫留）不能發出警報：可能只是鏡頭轉走了
     const tracks = allTracks.filter(tr => !tr.isPredicted);
-    const out = { alerts: [], speech: [], alarmOn: {}, beep: null, beepPan: 0,
+    const out = { alerts: [], speech: [], alarmOn: {}, bannerOn: {}, beep: null, beepPan: 0,
                   lowLight: false, cameraBlocked: false, lowFps: false, fps: 0 };
 
     // ① 即將撞上
@@ -237,6 +237,9 @@ export class AlertEngine {
     const waiting = [];               // 這一幀想念的句子，最後只念最緊急的一句
     const present = {};               // 這一幀真的還看得到的警報（alarmOn 會多留一下，只用來決定要不要重念）
     const hitIds = new Set(ttcHits.filter(tr => this.ttcLastHit.has(tr.trackId)).map(tr => tr.trackId));
+    // 畫面上的警報字條（bannerOn）：前方已經沒有東西（走出畫面）就跟警示音一樣很快收掉，不再多亮 1.5 秒（12-04 實機錄影）。
+    // alarmOn 不變：語音念完前不解除、「警報解除」要不要念都靠它
+    const releaseHold = allTracks.some(tr => tr.onCourse !== false) ? C.ALARM_RELEASE_HOLD_SEC : C.BEEP_OFF_HOLD_SEC;
     for (const [kind, [redItems, severity, logText, sayText, level]] of Object.entries(alarmSources)) {
       const wasOn = ts - this.alarmLastSeen[kind] <= C.ALARM_RELEASE_HOLD_SEC;
       // 語音播放時警示音會暫停；念完前不算解除，否則短暫的紅色狀態只聽得到一聲
@@ -261,8 +264,10 @@ export class AlertEngine {
       }
       out.alarmOn[kind] = ts - this.alarmLastSeen[kind] <= C.ALARM_RELEASE_HOLD_SEC;
       if (!out.alarmOn[kind]) this.endAlarm(kind);
+      out.bannerOn[kind] = ts - this.alarmLastSeen[kind] <= releaseHold;
     }
     out.alarmOn.ttc = ts - this.lastTtcSeen <= C.ALARM_RELEASE_HOLD_SEC;
+    out.bannerOn.ttc = ts - this.lastTtcSeen <= releaseHold;
     if (Object.values(out.alarmOn).some(Boolean)) this.lastAlarmOn = ts;
 
     // 唯一的警示音：在所有響著的警報中挑最急的節奏（同節奏時依語音優先順序）

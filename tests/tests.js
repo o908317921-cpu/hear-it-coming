@@ -1019,14 +1019,30 @@ test("斜向切入的人在畫面邊緣、框被切掉一邊：用沒切到的�
   // tests/sim.js 固定亂數重現：每秒 4 幀，斜向走來的人一直在畫面左緣，原本整段都沒喊
   const { SCENARIOS, runOnce } = await import("./sim.js");
   const oblique = SCENARIOS.find(s => s.name === "斜向切入、會撞上");
-  const saved = C.SI_SIDE_CUT_CORRECT;
+  const saved = [C.SI_SIDE_CUT_CORRECT, C.SI_HOLD_WHEN_SIDE_CUT];
   try {
-    C.SI_SIDE_CUT_CORRECT = false;
+    // 對照組兩個側邊處理都關：只關推回中心時，SI_HOLD_WHEN_SIDE_CUT 也會把它救回來
+    [C.SI_SIDE_CUT_CORRECT, C.SI_HOLD_WHEN_SIDE_CUT] = [false, false];
     assert((await runOnce(oblique, 4, 12004)).first.DANGER == null, "（對照）不修正時會漏報");
     C.SI_SIDE_CUT_CORRECT = true;
     assert((await runOnce(oblique, 4, 12004)).first.DANGER != null, "修正後要喊危險");
-  } finally { C.SI_SIDE_CUT_CORRECT = saved; }
+  } finally { [C.SI_SIDE_CUT_CORRECT, C.SI_HOLD_WHEN_SIDE_CUT] = saved; }
 }));
+test("斜向切入、框只被一側切到：已判定會撞上就不被殘缺框的單幀落點推翻（SI_HOLD_WHEN_SIDE_CUT）", async () => {
+  // tests/sim.js 固定亂數重現：每秒 4 幀時落點 −0.01 → 0.72 → −0.25 → −0.96 m 亂跳，「危險」只提前 0.77 秒
+  const { SCENARIOS, runOnce } = await import("./sim.js");
+  const oblique = SCENARIOS.find(s => s.name === "斜向切入、會撞上");
+  const lead = async () => { const r = await runOnce(oblique, 4, 8004); return r.first.DANGER == null ? 0 : r.tc - r.first.DANGER; };
+  const saved = C.SI_HOLD_WHEN_SIDE_CUT;
+  try {
+    C.SI_HOLD_WHEN_SIDE_CUT = false;
+    const before = await lead();
+    assert(before < C.TTC_URGENT_SEC - 0.3, `（對照）關掉時不及時，實際提前 ${before.toFixed(2)} 秒`);
+    C.SI_HOLD_WHEN_SIDE_CUT = true;
+    const after = await lead();
+    assert(after >= C.TTC_URGENT_SEC - 0.3, `打開後要在 1.5 秒前喊，實際 ${after.toFixed(2)} 秒`);
+  } finally { C.SI_HOLD_WHEN_SIDE_CUT = saved; }
+});
 test("走過來停在面前 2.5 m（腳已出畫面）：停下後 1 秒內不再喊危險／停", async () => {
   // tests/sim.js 固定亂數重現：腳被切掉時暫留原本不會被「沒在靠近」放掉，雜訊 TTC 倒數到又喊「停」，整段沒停過
   const { EXTRA, runOnce } = await import("./sim.js");
@@ -1282,6 +1298,38 @@ test("腳底向量：腳出畫面後對方停在面前不動，倒數 1 秒內�
     const old = await walk(t => (t < stopT ? [2 * (1 - t / 4), 6 * (1 - t / 4)] : stopAt), 4.5);
     assert(old.slice((stopT + 1) * 10).some(anyDanger), "（對照）關掉時應重現「停下還在倒數」");
   } finally { C.GROUND_HOLD_STOP_RATE = saved; }
+});
+test("從側邊走出畫面的人不用預測位置暫留（EXIT_SIDE_NO_HOLD）", async () => {
+  // 12-04 實機錄影：人從左邊走出去後，暫留的框和警報保留讓「即將撞上」多亮約 1.5 秒
+  const boxAt = n => {
+    const b = personBox(0.3 - 2.0 * n / 10, 2.6);   // 在 2.6 m 處以每秒 2 m 往左走出畫面
+    return b[2] <= 2 ? [] : [[Math.max(0, b[0]), b[1], b[2], b[3]]];
+  };
+  let gone = 0; while (boxAt(gone).length) gone++;
+  const run = async () => {
+    const det = new HazardDetector(new FakeCrowd(boxAt), null), frames = [];
+    for (let i = 0; i < gone + 6; i++) frames.push(await det.process(scene, (i + 1) / 10));
+    return frames;
+  };
+  const saved = C.EXIT_SIDE_NO_HOLD;
+  try {
+    C.EXIT_SIDE_NO_HOLD = false;
+    assert((await run()).slice(gone).some(f => f.length), "（對照）關掉時會用預測位置暫留");
+    C.EXIT_SIDE_NO_HOLD = true;
+    const frames = await run();
+    assert(frames[1].length, "走出去之前要追蹤得到");
+    assert(!frames.slice(gone).some(f => f.length), `走出畫面後還有暫留的框：${frames.slice(gone).map(f => f.length)}`);
+  } finally { C.EXIT_SIDE_NO_HOLD = saved; }
+});
+test("前方已經沒有東西時，畫面上的警報字條很快收掉；還看得到人時照舊保留", () => {
+  const hit = [track({ ttcSec: 1.5, inCollisionZone: true, onCourse: true })];
+  const warmed = () => { const e = new AlertEngine(0); for (let i = 0; i <= 10; i++) e.update(hit, i / 10, false); return e; };
+  const e = warmed();
+  assert(e.update([], 1.2, false).bannerOn.ttc, "剛消失 0.2 秒內還在（容許漏抓一兩幀）");
+  const gone = e.update([], 1.45, false);
+  assert(!gone.bannerOn.ttc, "前方沒有東西 0.45 秒後字條要收掉");
+  assert(gone.alarmOn.ttc, "語音的解除判斷不變（alarmOn 仍保留 ALARM_RELEASE_HOLD_SEC）");
+  assert(warmed().update([track({ onCourse: true })], 1.45, false).bannerOn.ttc, "還看得到人（判定閃斷）時照舊保留");
 });
 test("腳底向量：斜向切進來、會在面前撞上的人要報", async () => {
   // 使用者往前走 1.2 m/s，對方從左邊橫著走過來，兩人 3.5 秒後走到同一點

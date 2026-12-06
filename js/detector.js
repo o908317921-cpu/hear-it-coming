@@ -96,6 +96,13 @@ function overlapRatio(a, b) {
   return (w * h) / Math.max(1, (a[2] - a[0]) * (a[3] - a[1]));
 }
 
+// 最後看到時框貼著左或右邊、而且正往外移：人已經從側邊走出畫面（EXIT_SIDE_NO_HOLD）
+function leftThroughSide(track, w) {
+  const [x1, , x2] = track.box;
+  const side = x1 <= 1 && x2 < w - 1 ? "left" : x2 >= w - 1 && x1 > 1 ? "right" : null;
+  return !!side && exitingFrame(track.trajHistory ?? [], side, track.lastSeen);
+}
+
 export class HazardDetector {
   // yolo：YoloSegmenter；depth：DepthWorker 或 null（關閉頭部高度障礙偵測）
   constructor(yolo, depth = null) {
@@ -199,7 +206,8 @@ export class HazardDetector {
     const seen = new Set(detections.map(d => d.trackId));
     const held = new Set();
     for (const [trackId, track] of this.trackedObjects) {
-      if (!seen.has(trackId) && now - track.lastSeen <= C.TRACK_LOST_HOLD_SEC) held.add(trackId);
+      if (!seen.has(trackId) && now - track.lastSeen <= C.TRACK_LOST_HOLD_SEC
+          && !(C.EXIT_SIDE_NO_HOLD && leftThroughSide(track, w))) held.add(trackId);
     }
     return detections.concat(this.predictDetections(w, h, now, held));
   }
@@ -487,6 +495,13 @@ export class HazardDetector {
         const sides = truncationSides(det.box, w, h);
         const side = sides.has("right") && !sides.has("left") ? "right" : sides.has("left") && !sides.has("right") ? "left" : null;
         if (side && exitingFrame(trajHistory, side, now)) siLanding.hit = false;
+      }
+      // 只被一側切到的殘缺框推回的中心會跳（每秒 4 幀的斜向切入：落點 −0.01 → 0.72 → −0.25 → −0.96 m），
+      // 已經判定會撞上、還在靠近、也沒有在走出畫面時，不讓這種單幀結果推翻判定
+      if (C.SI_HOLD_WHEN_SIDE_CUT && siLanding && !siLanding.hit && prev.siHit && Number.isFinite(ttc)) {
+        const sides = truncationSides(det.box, w, h);
+        const side = sides.has("right") && !sides.has("left") ? "right" : sides.has("left") && !sides.has("right") ? "left" : null;
+        if (side && !exitingFrame(trajHistory, side, now)) siLanding.hit = true;
       }
       if (siLanding && (ttcSource !== "ground" || (C.SI_VETOES_GROUND && !siLanding.hit))) inCollisionZone = siLanding.hit;
       // 實驗三（消融）ABLATE_LANDING：不看預測落點，只要在靠近（TTC 有限）就算在路徑上

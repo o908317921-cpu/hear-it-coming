@@ -217,5 +217,7 @@ export const ABLATIONS = [
   ["拿掉頭進畫面前的樣本修剪", { LOOMING_ENTRY_TRIM: false }],
   ["拿掉腳出畫面倒數保留較短 TTC", { GROUND_HOLD_KEEPS_SHORTER: false }],
   ["拿掉只切側邊時照算框高", { SIDE_CUT_LOOMING: false }],
+  ["拿掉側邊切到時保留撞上判定", { SI_HOLD_WHEN_SIDE_CUT: false }],
+  ["拿掉側邊走出畫面不暫留", { EXIT_SIDE_NO_HOLD: false }],
   ["門檻不跟焦距換算（沿用焦距 700 時調的像素門檻）", { THRESHOLDS_FOLLOW_FOCAL: false }],
 ];

@@ -34,7 +34,7 @@ const GUIDE_STEPS = [
   () => { audio.statusTone(); return 700; },
   "這是暫時沒有偵測的提示音，聽到它代表目前沒有保護。",
   () => { audio.lostTone(); return 900; },
-  "按畫面下方的「目前狀況」，可以聽前方有什麼。",
+  "點一下畫面上的影像或警報文字，可以聽前方有什麼。",
   "前方看到紅燈、綠燈或斑馬線時會說一聲，但不判斷能不能過馬路。",
   "地面高低差只能提醒明顯的，坑洞看不到，請繼續使用導盲杖。",
 ];
@@ -599,7 +599,7 @@ function announceReady() {
   if (yolo.backend === "wasm" && !C.DEPTH_ON_WASM) steps.push(forcedCpu ? "網址設定成不用顯示晶片，所以不會提醒頭上的障礙。" : "這支手機不會提醒頭上的障礙。");
   else if (depth && !depthReadyTold) steps.push("頭上障礙的偵測還在載入，行人和車輛已經可以偵測。");
   audio.speakSteps(steps);
-  $("sceneBtn").focus();
+  $("banner").focus();
 }
 $("startBtn").onclick = async () => {
   if (starting) return;
@@ -781,8 +781,10 @@ $("stopBtn").onclick = () => {
   audio.say("偵測已停止。", 1, true);
   if (navigator.vibrate) navigator.vibrate([60, 80, 60]);
 };
-// 按了就是想聽，聲音關閉時也念；優先順序低，真的有危險時會被打斷。畫面任一處都可以按，不用找按鈕
-$("sceneBtn").onclick = $("stage").onclick = $("banner").onclick = () => {
+// 按了就是想聽，聲音關閉時也念；優先順序低，真的有危險時會被打斷。點影像或警報文字都可以，不用找按鈕
+// （12-06 依使用者要求拿掉下方藍色的「目前狀況」按鈕；警報文字可用讀螢幕點兩下或鍵盤 Enter／空白鍵觸發）
+$("banner").onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("banner").click(); } };
+$("stage").onclick = $("banner").onclick = () => {
   // 按了就是現在想聽：打斷操作說明，不要排在長句後面；正在念警報時排在警報後面
   if (audio.speakingPri <= 0) { audio.stopSteps(); audio.hush(); }
   if (navigator.vibrate) navigator.vibrate(30);

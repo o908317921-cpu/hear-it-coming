@@ -89,8 +89,6 @@ body.logging .controls .mark{display:block}
 .side{display:grid;gap:var(--gap)}
 #stage{position:relative;width:100%;margin:0 auto;border-radius:var(--radius);overflow:hidden;
   background:#000;border:1px solid var(--line);aspect-ratio:4/3;max-height:58vh}
-/* 有提示訊息（例如 iPhone 一直顯示的那句）時，影像等比例縮小約 44px 高，三個儀表仍露在按鈕上方 */
-@media (orientation:portrait){.layout:has(#notice:not(:empty)) #stage{width:calc(100% - 60px)}}
 #stage video,#stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:fill}
 #banner{border-radius:var(--radius);padding:14px 16px;text-align:center;font-size:1.35rem;font-weight:700;
   letter-spacing:.04em;text-wrap:balance;background:rgba(60,200,80,.1);color:#8BE39A;border:1px solid rgba(60,200,80,.35);
@@ -114,6 +112,22 @@ body.logging .controls .mark{display:block}
   transition:width .3s ease,background-color .3s ease}
 .bar>.tick{position:absolute;top:0;bottom:0;width:2px;background:var(--surface)}
 .detail{font-size:.78rem;line-height:1.4;color:var(--muted);min-height:1.4em}
+/* 手機直拿：鏡頭影像是直的，原本會長到約 490px 高，把三個儀表擠到下方按鈕後面（12-06 使用者回報「看不到目前狀態」）。
+   改成三個儀表橫排，影像寬度依「螢幕高度扣掉上方狀態列、警報字條、儀表、下方按鈕」後剩下的高度算，比例不變。
+   --chrome 是這些固定區塊加上間距的總高；實測紀錄多一排按鈕、提示訊息多一行時再加上去 */
+@media (orientation:portrait){
+  #stage{--chrome:450px;width:min(100%, max(110px, calc((100dvh - var(--chrome) - var(--safe-b)) * var(--ar, .5625))));max-height:none}
+  body.logging #stage{--chrome:516px}
+  .layout:has(#notice:not(:empty)) #stage{--chrome:484px}
+  body.logging .layout:has(#notice:not(:empty)) #stage{--chrome:560px}
+  .gauges{grid-template-columns:repeat(3,minmax(0,1fr));padding:0}
+  .gauge{padding:10px 12px;min-width:0}
+  .gauge+.gauge{border-top:0;border-left:1px solid var(--line)}
+  .gauge .head{flex-direction:column;align-items:flex-start;gap:2px}
+  .gauge .title{font-size:.75rem;line-height:1.3;white-space:nowrap}
+  .gauge .title .hint{display:none}
+  .detail{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.72rem}
+}
 /* 沒有訊息時不佔位置；元素仍留在畫面上（高度 0），讀螢幕的 live region 才能照常念出之後的訊息 */
 #notice:empty{position:absolute;min-height:0}
 #startError:empty{min-height:0;margin-top:-22px}
@@ -196,7 +210,7 @@ body:has(#banner.red) #sceneBtn{background:var(--surface);color:var(--text);box-
           <div class="bar" id="speedBar"><div class="fill"></div></div><div class="detail" id="speedDetail">尚無偵測物體</div></div>
         <div class="gauge"><div class="head"><span class="title">碰撞風險</span><b id="probValue" class="value num">--</b></div>
           <div class="bar" id="probBar"><div class="fill"></div></div><div class="detail" id="probDetail">尚無碰撞風險</div></div>
-        <div class="gauge"><div class="head"><span class="title">行人距離（越滿越近）</span><b id="distValue" class="value">--</b></div>
+        <div class="gauge"><div class="head"><span class="title">行人距離<span class="hint">（越滿越近）</span></span><b id="distValue" class="value">--</b></div>
           <div class="bar" id="distBar"><div class="fill"></div></div><div class="detail" id="distDetail">尚未偵測到行人</div></div>
       </div>
     </div>

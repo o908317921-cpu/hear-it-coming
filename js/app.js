@@ -432,6 +432,7 @@ async function processFrame(now, id) {
     if (grab.width > 1 && hasFrame) { detector.reset(); engine = new AlertEngine(); }
     grab.width = w; grab.height = h;
     $("stage").style.aspectRatio = `${vw} / ${vh}`;
+    $("stage").style.setProperty("--ar", vw / vh);   // 直拿時影像寬度依剩下的高度算（index.html 的 #stage）
   }
   const capturedAt = performance.now();     // 這一幀的拍攝時間：框要從這裡往後推算
   gctx.drawImage(video, 0, 0, w, h);
@@ -635,6 +636,7 @@ $("startBtn").onclick = async () => {
     // 省電模式等情況下 play() 可能一直不回應：等一下就繼續，鏡頭監看會處理真的沒畫面的情況
     await Promise.race([video.play().catch(e => { if (e.name !== "AbortError") throw e; }), new Promise(ok => setTimeout(ok, 5000))]);
     $("stage").style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+    if (video.videoHeight) $("stage").style.setProperty("--ar", video.videoWidth / video.videoHeight);
     frontCamera = stream.getVideoTracks()[0]?.getSettings?.().facingMode === "user";
     try { localStorage.setItem("blindnav-started", "1"); } catch (e) { /* 無痕模式 */ }
     everAlive = false; resumePending = false; cameraBlocked = false;

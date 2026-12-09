@@ -120,7 +120,7 @@ const frame = (() => {
 
 const RANK = { SAFE: 0, NOTICE: 1, DANGER: 2, STOP: 3 };
 // 跑一個場景一次：回傳第一次「注意／危險／停」的時間與 TTC 誤差
-export async function runOnce(s, fps, seed) {
+export async function runOnce(s, fps, seed, onFrame = null) {   // onFrame(t, tracks, 真實框)：除錯用
   [W, H] = [FRAME.w, FRAME.h];
   [frame.width, frame.height, F] = [W, H, focalPx(W, H)];
   const r = rng(seed), yolo = new SimYolo(), det = new HazardDetector(yolo, null);
@@ -136,6 +136,7 @@ export async function runOnce(s, fps, seed) {
     const [ax, ay] = cameraShift(t - 1 / fps, s.u > 0), [bx, by] = cameraShift(t, s.u > 0);
     const gyro = [(bx - ax) * fps / F + 0.01 * gauss(r), (by - ay) * fps / F + 0.01 * gauss(r)];
     const tracks = await det.process(frame, t, gyro);
+    onFrame?.(t, tracks, b);
     let level = 0;
     for (const tr of tracks) {
       level = Math.max(level, RANK[alertLevelOf(tr)]);
@@ -219,5 +220,6 @@ export const ABLATIONS = [
   ["拿掉只切側邊時照算框高", { SIDE_CUT_LOOMING: false }],
   ["拿掉側邊切到時保留撞上判定", { SI_HOLD_WHEN_SIDE_CUT: false }],
   ["拿掉側邊走出畫面不暫留", { EXIT_SIDE_NO_HOLD: false }],
+  ["拿掉不暫留時保留歷史", { EXIT_HOLD_KEEPS_HISTORY: false }],
   ["門檻不跟焦距換算（沿用焦距 700 時調的像素門檻）", { THRESHOLDS_FOLLOW_FOCAL: false }],
 ];

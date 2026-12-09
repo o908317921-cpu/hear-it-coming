@@ -115,6 +115,7 @@ export class HazardDetector {
 
   reset() {
     this.trackedObjects = new Map();
+    this.recentStates = new Map();    // 剛被放掉的物體狀態（EXIT_HOLD_KEEPS_HISTORY）
     this.frameIndex = 0;
     this.lastDetectTs = null;
     this.tracker.reset();
@@ -341,6 +342,11 @@ export class HazardDetector {
     for (const det of current) {
       const trackId = det.trackId;
       let prev = this.trackedObjects.get(trackId);
+      // 走出畫面不暫留框，但同一個編號短時間內又被看到：多半是鏡頭左右擺讓貼邊的人看起來在往外走，又剛好漏抓一幀。接回原本的歷史
+      if (!prev && C.EXIT_HOLD_KEEPS_HISTORY) {
+        const old = this.recentStates.get(trackId);
+        if (old && now - old.lastSeen <= C.TRACK_LOST_HOLD_SEC) prev = old;
+      }
       const isPredicted = !!det.predicted;
       const maskReliable = det.maskQuality > C.MASK_QUALITY_MIN_RATIO;
       const motionBlurConfirmed = det.isBlurry && det.elongation > C.ELONGATION_THRESHOLD;
@@ -657,6 +663,10 @@ export class HazardDetector {
       });
     }
 
+    if (C.EXIT_HOLD_KEEPS_HISTORY) {
+      for (const [id, state] of this.trackedObjects) if (!updated.has(id)) this.recentStates.set(id, state);
+      for (const [id, state] of this.recentStates) if (updated.has(id) || now - state.lastSeen > C.TRACK_LOST_HOLD_SEC) this.recentStates.delete(id);
+    }
     this.trackedObjects = updated;
     this.updateStatic(current, now, pathCenterX, disp, depthFresh, w, h);
     // 鏡頭被擋住時不判讀燈號與斑馬線

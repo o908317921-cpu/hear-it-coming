@@ -1321,6 +1321,33 @@ test("從側邊走出畫面的人不用預測位置暫留（EXIT_SIDE_NO_HOLD）
     assert(!frames.slice(gone).some(f => f.length), `走出畫面後還有暫留的框：${frames.slice(gone).map(f => f.length)}`);
   } finally { C.EXIT_SIDE_NO_HOLD = saved; }
 });
+test("貼著畫面邊靠近的人：被誤判成走出畫面又漏抓一幀，框不暫留但歷史接回來（EXIT_HOLD_KEEPS_HISTORY）", async () => {
+  // 模擬斜向切入 7 fps 種子 21：鏡頭左右擺讓沒被切的右緣往外晃，下一幀漏抓，原本歷史整個重來，到撞上都算不出 TTC
+  const G = 20;
+  const boxAt = n => {
+    if (n === G) return [];
+    const z = 8 - 0.15 * n, h = C.CAMERA_FOCAL_LENGTH_PX * 1.7 / z, foot = 240 + C.CAMERA_FOCAL_LENGTH_PX * 1.2 / z;
+    const sway = n >= G - 4 && n < G ? 10 * (n - (G - 5)) : 0;   // 漏抓前右緣往外晃
+    return [[0, Math.round(foot - h), Math.round(0.3 * h + 30 - sway), Math.round(foot)]];
+  };
+  const run = async () => {
+    const det = new HazardDetector(new FakeCrowd(boxAt), null), frames = [];
+    for (let i = 0; i <= G + 1; i++) frames.push(await det.process(scene, (i + 1) / 10));
+    return frames;
+  };
+  const saved = C.EXIT_HOLD_KEEPS_HISTORY;
+  try {
+    C.EXIT_HOLD_KEEPS_HISTORY = false;
+    const off = await run();
+    assert(Number.isFinite(off[G - 1][0]?.ttcSec), `漏抓前就要算得出 TTC：${off[G - 1][0]?.ttcSec}`);
+    assert(!off[G].length, "（前提）被判成走出畫面，不暫留框");
+    assert(!Number.isFinite(off[G + 1][0]?.ttcSec), "（對照）關掉時歷史重來，又出現的那幀算不出 TTC");
+    C.EXIT_HOLD_KEEPS_HISTORY = true;
+    const on = await run();
+    assert(!on[G].length, "還是不暫留框（12-04 走出畫面後的鬼框不能回來）");
+    assert(Number.isFinite(on[G + 1][0]?.ttcSec), `又出現時接回歷史：TTC ${on[G + 1][0]?.ttcSec}`);
+  } finally { C.EXIT_HOLD_KEEPS_HISTORY = saved; }
+});
 test("前方已經沒有東西時，畫面上的警報字條很快收掉；還看得到人時照舊保留", () => {
   const hit = [track({ ttcSec: 1.5, inCollisionZone: true, onCourse: true })];
   const warmed = () => { const e = new AlertEngine(0); for (let i = 0; i <= 10; i++) e.update(hit, i / 10, false); return e; };

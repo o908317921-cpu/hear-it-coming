@@ -806,11 +806,23 @@ $("logBtn").onclick = () => {
   audio.say("實測紀錄" + (prefs.fieldlog ? "開啟" : "關閉"), 1, true);
 };
 // 匯出成 CSV 給報告用；紀錄只在這支手機裡，不會自動送到任何地方
-$("exportBtn").onclick = () => {
+// 手機上用系統分享面板（iPhone 可直接存到雲端硬碟）；不能分享的瀏覽器照舊下載
+$("exportBtn").onclick = async () => {
   const sum = fieldlog.summary();
   if (!fieldlog.events.length) { audio.say("還沒有實測紀錄", 1, true); return; }
-  const url = URL.createObjectURL(new Blob([fieldlog.csv()], { type: "text/csv;charset=utf-8" }));
-  const a = Object.assign(document.createElement("a"), { href: url, download: `hear-it-coming-實測紀錄-${new Date().toISOString().slice(0, 10)}.csv` });
+  const name = `hear-it-coming-實測紀錄-${new Date().toISOString().slice(0, 10)}.csv`;
+  const file = new File([fieldlog.csv()], name, { type: "text/csv" });
+  if (navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: name });
+      audio.say(`已匯出 ${sum.alerts} 句警報的紀錄`, 1, true);
+      return;
+    } catch (e) {
+      if (e.name === "AbortError") return;   // 使用者自己取消
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const a = Object.assign(document.createElement("a"), { href: url, download: name });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
   audio.say(`已匯出 ${sum.alerts} 句警報的紀錄`, 1, true);
